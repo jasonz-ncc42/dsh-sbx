@@ -4,59 +4,96 @@
 // lists the sandbox, the host key is recorded, and ssh reaches the sandbox with
 // the same options the execution-host transport passes.
 //
-//   node tools/preflight.mjs [--sandbox <name>]
+//   node lib/tools/preflight.js [--sandbox <name>]
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { parseSandboxRows, type SandboxRow } from '../sandbox-list.js'
 
 const HOME = process.env.DSH_HOME ?? join(homedir(), '.dsh')
 const CONFIG = join(HOME, 'state', 'sbx', 'ssh_config')
 const KNOWN_HOSTS = join(HOME, 'state', 'exec-host-ssh', 'known_hosts')
 const SANDBOX_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
-const results = []
-const record = (state, name, detail) => results.push({ state, name, detail })
-const ok = (name, detail) => record('ok', name, detail)
-const warn = (name, detail) => record('warn', name, detail)
-const fail = (name, detail) => record('fail', name, detail)
+type ResultState = 'ok' | 'warn' | 'fail'
+
+interface CheckResult {
+  state: ResultState
+  name: string
+  detail: string
+}
+
+interface CommandResult {
+  code: number
+  stdout: string
+  stderr: string
+}
+
+const results: CheckResult[] = []
+const record = (state: ResultState, name: string, detail: string): void => {
+  results.push({ state, name, detail })
+}
+const ok = (name: string, detail: string): void => record('ok', name, detail)
+const warn = (name: string, detail: string): void => record('warn', name, detail)
+const fail = (name: string, detail: string): void => record('fail', name, detail)
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** A buffer or string captured from a child process, as text. */
+function toText(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (Buffer.isBuffer(value)) return value.toString()
+  return ''
+}
 
 /** Run a command and capture its outcome instead of throwing. */
-function run(command, args, options = {}) {
+function run(command: string, args: string[]): CommandResult {
   try {
-    const stdout = execFileSync(command, args, { encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'], ...options })
+    const stdout: string = execFileSync(command, args, {
+      encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'],
+    })
     return { code: 0, stdout, stderr: '' }
-  } catch (error) {
+  } catch (error: unknown) {
+    const code = isRecord(error) && typeof error.status === 'number' ? error.status : 1
+    const rawStdout = isRecord(error) ? error.stdout : undefined
+    const rawStderr = isRecord(error) ? error.stderr : undefined
     return {
-      code: typeof error.status === 'number' ? error.status : 1,
-      stdout: error.stdout ?? '',
-      stderr: error.stderr ?? String(error.message ?? error),
+      code,
+      stdout: rawStdout === undefined || rawStdout === null ? '' : toText(rawStdout),
+      stderr: rawStderr === undefined || rawStderr === null ? errorMessage(error) : toText(rawStderr),
     }
   }
 }
 
 /** The `sbx` executable, matching how the plugin resolves it. */
-function findSbx() {
+function findSbx(): string | undefined {
   if (process.env.SBX_BIN) return process.env.SBX_BIN
   const finder = process.platform === 'win32' ? 'where' : 'which'
   const found = run(finder, ['sbx'])
   return found.code === 0 ? found.stdout.split(/\r?\n/).map(line => line.trim()).find(Boolean) : undefined
 }
 
-function parseArgs(argv) {
+function parseArgs(argv: string[]): { sandbox: string | undefined } {
   const index = argv.indexOf('--sandbox')
   return { sandbox: index === -1 ? undefined : argv[index + 1] }
 }
 
-function usable(row) {
-  if (typeof row?.name !== 'string' || !SANDBOX_NAME.test(row.name)) return false
+function usable(row: SandboxRow): boolean {
+  if (!SANDBOX_NAME.test(row.name)) return false
   return row.mount_missing !== true && row.workspace_missing !== true
 }
 
 /** Host aliases in the generated config, in file order. */
-function configuredAliases() {
-  let text
+function configuredAliases(): string[] | undefined {
+  let text: string
   try {
     text = readFileSync(CONFIG, 'utf8')
   } catch {
@@ -69,7 +106,7 @@ function configuredAliases() {
     .filter(Boolean)
 }
 
-function main() {
+function main(): void {
   const { sandbox } = parseArgs(process.argv.slice(2))
 
   const sbx = findSbx()
@@ -84,12 +121,12 @@ function main() {
     fail('sbx ls', (listing.stderr.trim().split('\n')[0] || 'failed').slice(0, 200) + '  (run `sbx login`)')
     return
   }
-  let rows
+  let rows: SandboxRow[]
   try {
-    const parsed = JSON.parse(listing.stdout)
-    rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed.sandboxes) ? parsed.sandboxes : []
+    const parsed: unknown = JSON.parse(listing.stdout)
+    rows = parseSandboxRows(parsed)
   } catch (error) {
-    fail('sbx ls', `unreadable JSON: ${error.message}`)
+    fail('sbx ls', `unreadable JSON: ${errorMessage(error)}`)
     return
   }
   const exposed = rows.filter(usable)
@@ -136,7 +173,7 @@ function main() {
       fail('ssh', `${alias}: ${reason.slice(0, 200)}`)
       continue
     }
-    const [system, machine, user, cwd, node, bwrap, daemon] = probe.stdout.trim().split('\n').map(line => line.trim())
+    const [system = '', machine = '', user = '', cwd = '', node = '', bwrap = '', daemon = ''] = probe.stdout.trim().split('\n').map(line => line.trim())
     ok('ssh', `${alias}: ${system} ${machine}, user ${user}, cwd ${cwd}`)
     if (node === 'node-missing') warn('node', 'not on PATH in the sandbox. The transport provisions Node 24, which needs nodejs.org:443.')
     else ok('node', node)
@@ -149,11 +186,11 @@ function main() {
 
 try {
   main()
-} catch (error) {
-  fail('preflight', error?.message ?? String(error))
+} catch (error: unknown) {
+  fail('preflight', errorMessage(error))
 }
 
-const labels = { ok: '  ok  ', warn: ' warn ', fail: ' FAIL ' }
+const labels: Record<ResultState, string> = { ok: '  ok  ', warn: ' warn ', fail: ' FAIL ' }
 for (const result of results) console.log(`${labels[result.state]}  ${result.name}: ${result.detail}`)
 const failed = results.filter(result => result.state === 'fail').length
 const warned = results.filter(result => result.state === 'warn').length

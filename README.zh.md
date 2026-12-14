@@ -148,6 +148,8 @@ dsh plugin --profile desktop add ./dsh-sbx-<version>.tgz
 
 包声明了 `dsh.bundle`，所以会把自己加进 profile 的 bundle 列表。DSH Desktop 上也可以在 Plugins 页面安装同一个包。装完没有出现 Host 行的话，重载或重启 DSH。
 
+git 安装直接用提交在仓库里的 `lib/` 构建产物，所以 pnpm 不需要在安装时批准执行构建脚本。
+
 git 安装不会自动更新。升级要重跑 `dsh plugin add`。npm 发布在计划中，发布后 `add dsh-sbx` 也能用。
 
 不要同时启用官方的 `@deepseek-ai/dsh-client-ui-exec-host` bundle：本 bundle 已经插入了这些 row，同一个 row id 出现两次不是受支持的组合。
@@ -254,22 +256,25 @@ DSH 的 bash 走的是 `ctx.sandbox.confine(argv, policy)` 这个接缝，不跨
 ## 开发
 
 ```sh
-node --check index.js
-node tools/assert-package-files.mjs   # 检查发布 tarball 的内容
-npm test                              # 两者都跑
+npm install
+npm run typecheck                     # tsc --noEmit
+npm run build                         # src/ -> lib/
+npm test                              # typecheck、build、检查发布 tarball 的内容
 ```
 
-不想打开 Session 就想检查一台机器时，运行 `npm run doctor`。它会验证 `sbx` 登录、生成的配置、记录的主机密钥和一条用 transport 自己的选项建立的 ssh 连接，然后报告 daemon 是否已经到达沙箱。同一个脚本也在包里：`node "$DSH_HOME/profiles/<profile>/node_modules/dsh-sbx/tools/preflight.mjs"`。
+插件源码是 `src/` 下的 TypeScript，由 `tsc` 编译到 `lib/`。`lib/` 会提交进仓库，因为 `github:` 安装拉的是仓库内容、不会执行构建。改完 `src/` 后运行 `npm run build`，并把 `src/` 和 `lib/` 一起提交。CI 会检查 `lib/` 是否过期。
 
-插件不 import 任何 DSH 包。它只调用 `sbx` 和 `ssh`，并在 harness home 下写文件。
+不想打开 Session 就想检查一台机器时，运行 `npm run doctor`。它会验证 `sbx` 登录、生成的配置、记录的主机密钥和一条用 transport 自己的选项建立的 ssh 连接，然后报告 daemon 是否已经到达沙箱。同一个脚本也在包里：`node "$DSH_HOME/profiles/<profile>/node_modules/dsh-sbx/lib/tools/preflight.js"`。
 
-发布：改 `package.json` 的 `version`，提交，打 tag，推送。
+运行时不会 import 任何 DSH 包。`@deepseek-ai/cordis` 只用于类型（开发依赖；发布的声明文件通过 peer 引用它），编译后的 JavaScript 里不会出现。插件只调用 `sbx` 和 `ssh`，并在 harness home 下写文件。
+
+发布：改 `package.json` 的 `version`，运行 `npm run build`，提交 `src/` 和 `lib/`，打 tag，推送。
 
 ```sh
 git tag vX.Y.Z && git push origin main --tags
 ```
 
-`npm test` 里的 prepack 钩子会检查 tarball 的内容。需要走 npm 发布时再运行 `npm publish`。
+`prepack` 钩子会构建 `lib/`，`npm test` 会检查 tarball 的内容。需要走 npm 发布时再运行 `npm publish`。
 
 ## 许可
 

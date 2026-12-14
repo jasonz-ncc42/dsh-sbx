@@ -13,4 +13,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+      - run: npm ci
       - run: npm test
+      - name: Check committed lib is current
+        run: |
+          if [ -n "$(git status --porcelain -- lib)" ]; then
+            git status --short -- lib
+            echo "lib/ is stale; run npm run build and commit the result." >&2
+            exit 1
+          fi

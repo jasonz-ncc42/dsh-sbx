@@ -148,6 +148,8 @@ dsh plugin --profile desktop add ./dsh-sbx-<version>.tgz
 
 The package declares `dsh.bundle`, so it adds itself to the profile's bundle list. On DSH Desktop the same package can be installed from the Plugins page. If the Host row does not appear after installation, reload or restart DSH.
 
+A git install uses the committed `lib/` build, so pnpm does not need an install-time build approval.
+
 A git install does not update itself. Rerun `dsh plugin add` to upgrade. An npm release is planned; after that, `add dsh-sbx` will work too.
 
 Do not enable the official `@deepseek-ai/dsh-client-ui-exec-host` bundle alongside this one. This bundle already inserts those rows, and the same row ids twice is not a supported composition.
@@ -254,22 +256,25 @@ The swap can be applied by editing the profile patch while DSH runs: the provide
 ## Development
 
 ```sh
-node --check index.js
-node tools/assert-package-files.mjs   # asserts the published tarball contents
-npm test                              # both
+npm install
+npm run typecheck                     # tsc --noEmit
+npm run build                         # src/ -> lib/
+npm test                              # typecheck, build, assert the tarball contents
 ```
 
-To check a machine without opening a Session, run `npm run doctor`. It verifies the `sbx` login, the generated config, the recorded host key and a real ssh connection built from the transport's own options, then reports whether a daemon has reached the sandbox yet. The same script ships in the package: `node "$DSH_HOME/profiles/<profile>/node_modules/dsh-sbx/tools/preflight.mjs"`.
+The plugin source is TypeScript under `src/`; `tsc` compiles it to `lib/`. The compiled `lib/` is committed because a `github:` install fetches the repository without running a build. Edit `src/`, run `npm run build`, and commit both `src/` and `lib/`. CI rejects a stale `lib/`.
 
-The plugin imports no DSH package. It shells out to `sbx` and `ssh`, and writes files under the harness home.
+To check a machine without opening a Session, run `npm run doctor`. It verifies the `sbx` login, the generated config, the recorded host key and a real ssh connection built from the transport's own options, then reports whether a daemon has reached the sandbox yet. The same script ships in the package: `node "$DSH_HOME/profiles/<profile>/node_modules/dsh-sbx/lib/tools/preflight.js"`.
 
-Releasing: bump `version` in `package.json`, commit, tag, push.
+The runtime imports no DSH package. `@deepseek-ai/cordis` is used for types only (a devDependency, and a peer for the published declarations) and is erased from the compiled JavaScript. The plugin shells out to `sbx` and `ssh`, and writes files under the harness home.
+
+Releasing: bump `version` in `package.json`, run `npm run build`, commit `src/` and `lib/`, tag, push.
 
 ```sh
 git tag vX.Y.Z && git push origin main --tags
 ```
 
-The prepack hook in `npm test` asserts the tarball contents. Run `npm publish` when that route is wanted.
+The `prepack` hook builds `lib/`, and `npm test` asserts the tarball contents. Run `npm publish` when that route is wanted.
 
 ## License
 

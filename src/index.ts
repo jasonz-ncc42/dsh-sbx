@@ -16,14 +16,17 @@
  *    with EXEC_HOST_SSH_HOST_KEY_UNTRUSTED. Recording it here is the same
  *    trust-on-first-use `sbx setup ssh` performs, scoped to this harness.
  *
- * No DSH package imports: this plugin only shells out to `sbx` and `ssh`, and
- * writes files under the Harness home.
+ * The runtime imports no DSH package: this plugin only shells out to `sbx` and
+ * `ssh`, and writes files under the Harness home. `@deepseek-ai/cordis` is a
+ * type-only import, so it disappears in the compiled output.
  */
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { promisify } from 'node:util'
+import type { Context } from '@deepseek-ai/cordis'
+import { parseSandboxRows, type SandboxRow } from './sandbox-list.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -58,11 +61,72 @@ const SHIM_PATH = '/home/agent/.local/bin/dsh-sbx-node'
 const SHIM_FILTER_PATH = '/home/agent/.local/bin/dsh-sbx-filter.mjs'
 const SHIM_STATE_FILE = join(STATE_DIR, 'node-shim.json')
 
+interface Settings {
+  refreshMs: number
+  trust: 'all' | 'none' | 'running'
+  include: string[]
+  exclude: string[]
+  nodeShim: boolean
+}
+
+interface CaptureAttempt {
+  createdAt: string
+  at: number
+  failures: number
+}
+
+interface ShimAttempt {
+  createdAt: string
+  at: number
+}
+
 /** Capture bookkeeping shared by every refresh of one plugin instance. */
-const captures = { inFlight: new Set(), attempts: new Map(), reported: new Set() }
+const captures: {
+  inFlight: Set<string>
+  attempts: Map<string, CaptureAttempt>
+  reported: Set<string>
+} = { inFlight: new Set(), attempts: new Map(), reported: new Set() }
+
+const shimInstalls: { inFlight: Set<string>; attempts: Map<string, ShimAttempt> } = {
+  inFlight: new Set(),
+  attempts: new Map(),
+}
+
+interface SshRunOptions {
+  timeoutMs?: number
+  input?: string
+}
+
+interface SshRunResult {
+  code: number | null
+  stdout: string
+  stderr: string
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function readStringMap(file: string): Record<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
+    if (!isRecord(parsed)) return {}
+    const result: Record<string, string> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === 'string') result[key] = value
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
 
 /** Absolute `sbx` executable, so ProxyCommand does not depend on the PATH of whichever tool runs ssh. */
-function resolveSbx() {
+function resolveSbx(): string {
   const fromEnv = process.env.SBX_BIN
   if (fromEnv) return fromEnv
   try {
@@ -80,15 +144,21 @@ function resolveSbx() {
 
 /**
  * Read the plugin settings, falling back to the documented defaults.
- * @param config - the row's `config` from the patch.
+ * @param config - the row's `config` from the patch, which may be absent or invalid.
+ * @returns the normalized settings.
  */
-function settings(config) {
-  const value = config !== null && typeof config === 'object' ? config : {}
+function settings(config: unknown): Settings {
+  const value = isRecord(config) ? config : {}
   const trusted = value.trust
-  const sandboxes = value.sandboxes !== null && typeof value.sandboxes === 'object' ? value.sandboxes : {}
-  const names = (list) => Array.isArray(list) ? list.filter(entry => typeof entry === 'string') : []
+  const sandboxes = isRecord(value.sandboxes) ? value.sandboxes : {}
+  const names = (list: unknown): string[] => Array.isArray(list)
+    ? list.filter((entry: unknown): entry is string => typeof entry === 'string')
+    : []
+  const refreshMs = typeof value.refreshMs === 'number' && Number.isFinite(value.refreshMs) && value.refreshMs > 0
+    ? value.refreshMs
+    : REFRESH_MS
   return {
-    refreshMs: Number.isFinite(value.refreshMs) && value.refreshMs > 0 ? value.refreshMs : REFRESH_MS,
+    refreshMs,
     trust: trusted === 'all' || trusted === 'none' ? trusted : 'running',
     include: names(sandboxes.include),
     exclude: names(sandboxes.exclude),
@@ -97,13 +167,12 @@ function settings(config) {
 }
 
 /** Current sandbox rows, skipped when `sbx` is unavailable or not signed in. */
-function listSandboxes(sbx) {
+function listSandboxes(sbx: string): SandboxRow[] {
   const out = execFileSync(sbx, ['ls', '--format', 'json'], {
     encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'],
   })
-  const parsed = JSON.parse(out)
-  const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed.sandboxes) ? parsed.sandboxes : []
-  return rows.filter(row => typeof row?.name === 'string' && row.name !== '')
+  const parsed: unknown = JSON.parse(out)
+  return parseSandboxRows(parsed)
 }
 
 /**
@@ -115,7 +184,7 @@ function listSandboxes(sbx) {
  * @param config - plugin settings.
  * @returns whether to expose the sandbox as an execution host.
  */
-function usable(row, config) {
+function usable(row: SandboxRow, config: Settings): boolean {
   if (!SANDBOX_NAME.test(row.name)) return false
   if (config.include.length > 0 && !config.include.includes(row.name)) return false
   if (config.exclude.includes(row.name)) return false
@@ -124,7 +193,7 @@ function usable(row, config) {
 }
 
 /** One concrete Host block per sandbox; `<name>.sbx` is the daemon-provided SSH identity. */
-function render(rows, sbx) {
+function render(rows: SandboxRow[], sbx: string): string {
   const head = [
     '# Generated by the dsh-sbx bundle. Do not edit: it is rewritten whenever the sandbox list changes.',
     '# SSH terminates at the Docker Sandboxes daemon; no sshd runs inside a sandbox.',
@@ -147,23 +216,18 @@ function render(rows, sbx) {
 }
 
 /** Trust decisions already recorded, keyed by sandbox name. */
-function readTrusted() {
-  try {
-    const parsed = JSON.parse(readFileSync(TRUSTED_FILE, 'utf8'))
-    return parsed !== null && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
+function readTrusted(): Record<string, string> {
+  return readStringMap(TRUSTED_FILE)
 }
 
 /** Remember which sandbox instance a recorded host key belongs to. */
-function writeTrusted(next) {
+function writeTrusted(next: Record<string, string>): void {
   mkdirSync(STATE_DIR, { recursive: true })
   writeFileSync(TRUSTED_FILE, `${JSON.stringify(next, null, 2)}\n`)
 }
 
 /** First field of a known-hosts line, skipping a `@cert-authority`/`@revoked` marker. */
-function knownHostsName(line) {
+function knownHostsName(line: string): string | undefined {
   const fields = line.trim().split(/\s+/)
   return fields[0]?.startsWith('@') === true ? fields[1] : fields[0]
 }
@@ -176,8 +240,8 @@ function knownHostsName(line) {
  * @param alias - SSH destination, such as `dsh-probe.sbx`.
  * @param lines - known-hosts lines ssh recorded under `accept-new`.
  */
-function recordHostKey(alias, lines) {
-  let existing = []
+function recordHostKey(alias: string, lines: string[]): void {
+  let existing: string[] = []
   try {
     existing = readFileSync(KNOWN_HOSTS_FILE, 'utf8').split('\n')
   } catch {
@@ -203,10 +267,10 @@ function recordHostKey(alias, lines) {
  * @param alias - SSH destination to probe.
  * @returns the recorded known-hosts lines.
  */
-async function captureHostKey(alias) {
+async function captureHostKey(alias: string): Promise<string[]> {
   const scratch = join(STATE_DIR, `hostkey-${process.pid}-${Date.now()}.tmp`)
   const timeoutSeconds = Math.ceil(PROBE_TIMEOUT_MS / 1000)
-  let failure
+  let failure: unknown
   try {
     await execFileAsync('ssh', [
       '-F', CONFIG_FILE, '-T',
@@ -221,7 +285,7 @@ async function captureHostKey(alias) {
     // the recorded key decides whether the probe succeeded.
     failure = error
   }
-  let recorded = []
+  let recorded: string[] = []
   try {
     recorded = readRecorded(scratch)
   } finally {
@@ -236,7 +300,7 @@ async function captureHostKey(alias) {
 }
 
 /** Non-comment known-hosts lines a successful or failed probe left behind. */
-function readRecorded(scratch) {
+function readRecorded(scratch: string): string[] {
   try {
     return readFileSync(scratch, 'utf8').split('\n')
       .map(line => line.trim())
@@ -252,27 +316,27 @@ function readRecorded(scratch) {
  * policy never boots one: a sandbox started by a Session is picked up on the
  * next refresh, and the retry then succeeds.
  * @param ctx - owns logging and the plugin lifetime.
- * @param sbx - resolved `sbx` executable.
  * @param rows - usable sandbox rows.
  * @param config - plugin settings.
  */
-function recordHostKeys(ctx, sbx, rows, config) {
+function recordHostKeys(ctx: Context, rows: SandboxRow[], config: Settings): void {
   if (config.trust === 'none') return
   const trusted = readTrusted()
   for (const row of rows) {
     if (config.trust === 'running' && row.status !== 'running') continue
-    if (trusted[row.name] === row.created_at) continue
+    const createdAt = row.created_at ?? ''
+    if (trusted[row.name] === createdAt) continue
     if (captures.inFlight.has(row.name)) continue
     const attempt = captures.attempts.get(row.name)
-    if (attempt !== undefined && attempt.createdAt === row.created_at) {
+    if (attempt !== undefined && attempt.createdAt === createdAt) {
       if (attempt.failures >= MAX_CAPTURE_FAILURES) continue
       if (Date.now() - attempt.at < RETRY_AFTER_MS) continue
     }
     captures.inFlight.add(row.name)
     captures.attempts.set(row.name, {
-      createdAt: row.created_at,
+      createdAt,
       at: Date.now(),
-      failures: attempt?.createdAt === row.created_at ? attempt.failures : 0,
+      failures: attempt?.createdAt === createdAt ? attempt.failures : 0,
     })
     const alias = `${row.name}.sbx`
     captureHostKey(alias)
@@ -280,21 +344,21 @@ function recordHostKeys(ctx, sbx, rows, config) {
         recordHostKey(alias, lines)
         captures.attempts.delete(row.name)
         const next = readTrusted()
-        next[row.name] = row.created_at
+        next[row.name] = createdAt
         writeTrusted(next)
-        ctx.logger?.info?.('dsh-sbx: recorded the SSH host key of %s for the execution-host transport', alias)
+        ctx.logger.info('dsh-sbx: recorded the SSH host key of %s for the execution-host transport', alias)
       })
-      .catch((error) => {
+      .catch((error: unknown) => {
         const current = captures.attempts.get(row.name)
-        const failures = (current?.createdAt === row.created_at ? current.failures : 0) + 1
-        captures.attempts.set(row.name, { createdAt: row.created_at, at: Date.now(), failures })
+        const failures = (current?.createdAt === createdAt ? current.failures : 0) + 1
+        captures.attempts.set(row.name, { createdAt, at: Date.now(), failures })
         if (failures >= MAX_CAPTURE_FAILURES) {
-          ctx.logger?.warn?.(
+          ctx.logger.warn(
             'dsh-sbx: cannot record the SSH host key of %s after %d attempts, leaving it to ssh.hostKeys: %s',
-            alias, failures, error?.message ?? error,
+            alias, failures, errorMessage(error),
           )
         } else {
-          ctx.logger?.warn?.('dsh-sbx: cannot record the SSH host key of %s yet: %s', alias, error?.message ?? error)
+          ctx.logger.warn('dsh-sbx: cannot record the SSH host key of %s yet: %s', alias, errorMessage(error))
         }
       })
       .finally(() => captures.inFlight.delete(row.name))
@@ -319,7 +383,7 @@ const SHIM_FILTER = [
   '    const size = pending.readUInt32BE(0)',
   '    if (pending.length < 4 + size) break',
   '    const payload = pending.subarray(4, 4 + size)',
-  "    if (payload.length > 1 && payload[0] === 0xff && payload[1] === 0x10) payload[1] = 0x0f",
+  '    if (payload.length > 1 && payload[0] === 0xff && payload[1] === 0x10) payload[1] = 0x0f',
   '    child.stdin.write(pending.subarray(0, 4 + size))',
   '    pending = pending.subarray(4 + size)',
   '  }',
@@ -329,7 +393,7 @@ const SHIM_FILTER = [
 ].join('\n') + '\n'
 
 /** The `ssh.node` shim that filters only a daemon launch and passes everything else through. */
-function shimNodeSource(realNode) {
+function shimNodeSource(realNode: string): string {
   const quoted = `'${String(realNode).replaceAll("'", "'\\''")}'`
   return [
     '#!/bin/sh',
@@ -346,7 +410,7 @@ function shimNodeSource(realNode) {
 }
 
 /** Run one command over the generated SSH configuration and capture its output. */
-function sshRun(alias, command, options = {}) {
+function sshRun(alias: string, command: string, options: SshRunOptions = {}): Promise<SshRunResult> {
   return new Promise((resolve, reject) => {
     const child = spawn('ssh', [
       '-F', CONFIG_FILE, '-T',
@@ -357,8 +421,8 @@ function sshRun(alias, command, options = {}) {
     ], { stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
-    child.stdout.on('data', (chunk) => { stdout += chunk })
-    child.stderr.on('data', (chunk) => { stderr += chunk })
+    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString() })
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString() })
     const timer = setTimeout(() => child.kill(), options.timeoutMs ?? 30000)
     child.on('error', (error) => { clearTimeout(timer); reject(error) })
     child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }) })
@@ -367,16 +431,11 @@ function sshRun(alias, command, options = {}) {
 }
 
 /** Remember which sandbox instance carries the shim. */
-function readShimState() {
-  try {
-    const parsed = JSON.parse(readFileSync(SHIM_STATE_FILE, 'utf8'))
-    return parsed !== null && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
+function readShimState(): Record<string, string> {
+  return readStringMap(SHIM_STATE_FILE)
 }
 
-function writeShimState(next) {
+function writeShimState(next: Record<string, string>): void {
   mkdirSync(STATE_DIR, { recursive: true })
   writeFileSync(SHIM_STATE_FILE, `${JSON.stringify(next, null, 2)}\n`)
 }
@@ -387,11 +446,11 @@ function writeShimState(next) {
  * works wherever the image put it. A sandbox without Node cannot host the daemon
  * anyway; say so once rather than writing a shim that cannot run.
  */
-async function installNodeShim(alias) {
+async function installNodeShim(alias: string): Promise<void> {
   const found = await sshRun(alias, 'command -v node 2>/dev/null || true')
   const realNode = found.stdout.split('\n').map(line => line.trim()).find(line => line.startsWith('/'))
   if (realNode === undefined) throw new Error('no node on PATH inside the sandbox')
-  const write = async (path, content) => {
+  const write = async (path: string, content: string): Promise<void> => {
     const result = await sshRun(alias, `mkdir -p '${SHIM_DIR}' && cat > '${path}'`, { input: content })
     if (result.code !== 0) throw new Error(result.stderr.trim() || `ssh exited ${result.code}`)
   }
@@ -401,34 +460,33 @@ async function installNodeShim(alias) {
   if (chmod.code !== 0) throw new Error(chmod.stderr.trim() || `ssh exited ${chmod.code}`)
 }
 
-const shimInstalls = { inFlight: new Set(), attempts: new Map() }
-
 /**
  * Put the frame shim into every running sandbox. Connections start a stopped
  * sandbox, so the trust policy gates this exactly like host-key capture: with
  * `running` a sandbox gets the shim on the refresh after it starts.
  */
-function installNodeShims(ctx, rows, config) {
+function installNodeShims(ctx: Context, rows: SandboxRow[], config: Settings): void {
   if (!config.nodeShim || config.trust === 'none') return
   const state = readShimState()
   for (const row of rows) {
     if (config.trust === 'running' && row.status !== 'running') continue
-    if (state[row.name] === row.created_at) continue
+    const createdAt = row.created_at ?? ''
+    if (state[row.name] === createdAt) continue
     if (shimInstalls.inFlight.has(row.name)) continue
     const attempt = shimInstalls.attempts.get(row.name)
-    if (attempt !== undefined && attempt.createdAt === row.created_at && Date.now() - attempt.at < RETRY_AFTER_MS) continue
+    if (attempt !== undefined && attempt.createdAt === createdAt && Date.now() - attempt.at < RETRY_AFTER_MS) continue
     shimInstalls.inFlight.add(row.name)
-    shimInstalls.attempts.set(row.name, { createdAt: row.created_at, at: Date.now() })
+    shimInstalls.attempts.set(row.name, { createdAt, at: Date.now() })
     const alias = `${row.name}.sbx`
     installNodeShim(alias)
       .then(() => {
         const next = readShimState()
-        next[row.name] = row.created_at
+        next[row.name] = createdAt
         writeShimState(next)
-        ctx.logger?.info?.('dsh-sbx: installed the frame shim into %s', alias)
+        ctx.logger.info('dsh-sbx: installed the frame shim into %s', alias)
       })
-      .catch((error) => {
-        ctx.logger?.warn?.('dsh-sbx: cannot install the frame shim into %s: %s', alias, error?.message ?? error)
+      .catch((error: unknown) => {
+        ctx.logger.warn('dsh-sbx: cannot install the frame shim into %s: %s', alias, errorMessage(error))
       })
       .finally(() => shimInstalls.inFlight.delete(row.name))
   }
@@ -438,12 +496,12 @@ function installNodeShims(ctx, rows, config) {
  * Write the configuration when the sandbox list changed, keeping the previous
  * file when `sbx` cannot answer so a transient failure does not drop hosts.
  */
-function refresh(ctx, sbx, config) {
-  let rows
+function refresh(ctx: Context, sbx: string, config: Settings): void {
+  let rows: SandboxRow[]
   try {
     rows = listSandboxes(sbx)
-  } catch (error) {
-    ctx.logger?.warn?.('dsh-sbx: cannot list Docker Sandboxes: %s', error?.message ?? error)
+  } catch (error: unknown) {
+    ctx.logger.warn('dsh-sbx: cannot list Docker Sandboxes: %s', errorMessage(error))
     return
   }
   for (const row of rows) {
@@ -452,11 +510,11 @@ function refresh(ctx, sbx, config) {
     const reason = row.mount_missing === true || row.workspace_missing === true
       ? 'its workspace or host mount is missing'
       : 'the plugin settings exclude it'
-    ctx.logger?.info?.('dsh-sbx: not exposing %s: %s', row.name, reason)
+    ctx.logger.info('dsh-sbx: not exposing %s: %s', row.name, reason)
   }
   const exposed = rows.filter(row => usable(row, config))
   const next = render(exposed, sbx)
-  let previous
+  let previous: string | undefined
   try {
     previous = readFileSync(CONFIG_FILE, 'utf8')
   } catch {
@@ -465,9 +523,9 @@ function refresh(ctx, sbx, config) {
   if (previous !== next) {
     mkdirSync(STATE_DIR, { recursive: true })
     writeFileSync(CONFIG_FILE, next)
-    ctx.logger?.info?.('dsh-sbx: exposed %d Docker Sandbox host(s) to Sessions', exposed.length)
+    ctx.logger.info('dsh-sbx: exposed %d Docker Sandbox host(s) to Sessions', exposed.length)
   }
-  recordHostKeys(ctx, sbx, exposed, config)
+  recordHostKeys(ctx, exposed, config)
   installNodeShims(ctx, exposed, config)
 }
 
@@ -478,22 +536,23 @@ function refresh(ctx, sbx, config) {
  * handshake. Say so once instead of leaving the first tool call to explain it.
  * https://github.com/deepseek-ai/deepseek-harness/discussions/15441
  */
-function warnAboutFrameCodec(ctx) {
-  const { electron, v8 } = process.versions
+function warnAboutFrameCodec(ctx: Context): void {
+  const electron: string | undefined = process.versions.electron
   if (electron === undefined) return
-  ctx.logger?.warn?.(
+  const { v8 } = process.versions
+  ctx.logger.warn(
     'dsh-sbx: this Host runs under Electron (versions.electron %s, V8 %s). The shipped execution daemon runs stock Node, which cannot decode Electron-written frames, so selecting a sandbox Host fails at the handshake. Run DSH from the CLI until https://github.com/deepseek-ai/deepseek-harness/discussions/15441 is fixed.',
     electron, v8,
   )
 }
 
 /** Start one refresh now and repeat it until the plugin is disposed. */
-export function apply(ctx, config) {
+export function apply(ctx: Context, config: unknown): void {
   const settingsValue = settings(config)
   const sbx = resolveSbx()
   warnAboutFrameCodec(ctx)
   refresh(ctx, sbx, settingsValue)
   const timer = setInterval(() => refresh(ctx, sbx, settingsValue), settingsValue.refreshMs)
-  timer.unref?.()
+  timer.unref()
   ctx.effect(() => () => clearInterval(timer), 'dsh-sbx.configgen')
 }
