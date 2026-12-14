@@ -28,6 +28,7 @@
     <a href="#配置">配置</a> ·
     <a href="#主机密钥和帧-shim">主机密钥和帧 shim</a> ·
     <a href="#沙箱模式">沙箱模式</a> ·
+    <a href="#卸载">卸载</a> ·
     <a href="#限制">限制</a>
   </p>
 </div>
@@ -244,6 +245,17 @@ DSH 的 bash 走的是 `ctx.sandbox.confine(argv, policy)` 这个接缝，不跨
 这个模式下只有 bash 进沙箱。`read`、`write`、`edit`、`glob`、`grep`、终端和其他子进程工具仍在宿主上，所以在 `danger-full-access` 下，这些工具仍然能改挂载工作区之外的宿主文件。在文件工具也能路由进沙箱之前，这些工具保持 Session 的 `workspace-write`。
 
 在 DSH 运行时编辑 profile patch 也能切换：provider 会等旧的沙箱 provider 释放接缝，bash 工具随后恢复，不用重启。重启当然也可以。
+
+## 卸载
+
+在桌面端的 Plugins 页面卸载 bundle，或运行 `dsh plugin --profile desktop remove dsh-sbx`。然后删除它写出的状态（`$DSH_HOME` 默认是 `~/.dsh`）：
+
+```sh
+rm -rf "$DSH_HOME/state/sbx"                          # ssh_config、trusted.json、node-shim.json
+rm -f  "$DSH_HOME/state/exec-host-ssh/known_hosts"    # 为沙箱记录的主机密钥
+```
+
+如果这个 profile 还用了其他 SSH 执行主机，只删 known_hosts 里 `*.sbx` 的条目，别删整个文件。如果 profile patch 覆盖过 `exec-host-ssh-config`，把那段覆盖也删掉。沙箱里留下的 shim 在没人通过它们启动 daemon 后就不起作用；`sbx rm` 会随沙箱一起删掉。
 
 ## 限制
 

@@ -28,6 +28,7 @@
     <a href="#configuration">Configuration</a> ·
     <a href="#host-keys-and-the-frame-shim">Host keys and the frame shim</a> ·
     <a href="#sandbox-mode-bash-only">Sandbox mode</a> ·
+    <a href="#removing-the-bundle">Removing the bundle</a> ·
     <a href="#limits">Limits</a>
   </p>
 </div>
@@ -244,6 +245,17 @@ Verified in DSH Desktop 0.3.0-rc.1 with a workspace-mounted sandbox (`dsh-ws`, N
 Only bash goes through the sandbox in this mode. `read`, `write`, `edit`, `glob`, `grep`, terminals and other subprocess tools stay on the host, so with `danger-full-access` those tools can still change host files outside the mounted workspace. Keep the session at `workspace-write` for those tools until file tools also route into the sandbox.
 
 The swap can be applied by editing the profile patch while DSH runs: the provider waits for the old sandbox provider to release the seam, and the bash tool recovers without a restart. A restart also works.
+
+## Removing the bundle
+
+Uninstall the bundle from the Desktop Plugins page, or with `dsh plugin --profile desktop remove dsh-sbx`. Then remove the state it wrote (`$DSH_HOME` defaults to `~/.dsh`):
+
+```sh
+rm -rf "$DSH_HOME/state/sbx"                          # ssh_config, trusted.json, node-shim.json
+rm -f  "$DSH_HOME/state/exec-host-ssh/known_hosts"    # host keys recorded for the sandboxes
+```
+
+If the profile uses other SSH execution hosts, delete only the `*.sbx` entries from the known-hosts file instead of the file itself. If your profile patch overrides `exec-host-ssh-config`, remove that override too. The shim files left in a sandbox do nothing once nothing launches the daemon through them; `sbx rm` removes them with the sandbox.
 
 ## Limits
 
