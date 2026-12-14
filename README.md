@@ -211,7 +211,11 @@ What changes:
 
 Hot-reloading the swap is not reliable: when the old provider is disabled while the app runs, the bash tool can be missing until the profile is restored. A restart adopts it cleanly.
 
-Verified on a clean host: with the swap, `ctx.shell.execute()` returns `uname -a` output from the sandbox (`Linux dsh-probe … aarch64`), `sandbox.mode: workspace-write`, `enforcement: full`.
+Verified in DSH Desktop 0.3.0-rc.1 with a workspace-mounted sandbox (`dsh-ws`, Node preinstalled): after the swap the `bash` tool reported `Linux dsh-ws … aarch64`, user `agent`, and the workspace path; a host-only directory (`/Users/albertzhuyq/MacWorkSpace`) was not visible inside the sandbox, while a file written from the sandbox appeared on the host. A clean host (`ctx.shell.execute()`) returned the same result.
+
+Only bash goes through the sandbox. `read`, `write`, `edit`, `glob`, `grep`, terminals and other subprocess tools stay on the host, so with `danger-full-access` those tools can still change host files outside the mounted workspace. Keep the session at `workspace-write` for those tools until file tools also route into the sandbox.
+
+The swap can be applied by editing the profile patch while DSH runs: the provider waits for the old sandbox provider to release the seam, and the bash tool recovers without a restart. A restart also works.
 
 ## Limits
 

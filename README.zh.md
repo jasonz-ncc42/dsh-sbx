@@ -211,7 +211,11 @@ dsh-remote 始终是工具层：它的 `rw_*` 工具能进沙箱，但 DSH 自�
 
 热重载这个切换不可靠：应用运行时禁用旧 provider，bash 工具可能一直缺席，直到把 profile 恢复。重启可以干净地接管。
 
-在干净 host 上验证过：切换后 `ctx.shell.execute()` 返回的 `uname -a` 来自沙箱（`Linux dsh-probe … aarch64`），`sandbox.mode: workspace-write`，`enforcement: full`。
+在 DSH Desktop 0.3.0-rc.1 上用工作区挂载的沙箱（`dsh-ws`，预装 Node）验证过：切换后 `bash` 工具输出 `Linux dsh-ws … aarch64`、用户 `agent`、工作区路径；宿主专有目录（`/Users/albertzhuyq/MacWorkSpace`）在沙箱内不可见，沙箱内写出的文件宿主能看到。干净 host 上走 `ctx.shell.execute()` 也是同样结果。
+
+只有 bash 会进沙箱。`read`、`write`、`edit`、`glob`、`grep`、终端和其他子进程工具仍在宿主，所以 `danger-full-access` 下这些工具仍能改挂载工作区之外的宿主文件；在文件工具也进沙箱之前，请对会话保留 `workspace-write`。
+
+切换可以在 DSH 运行时直接改 profile 补丁生效：provider 会等旧 sandbox provider 释放接缝，bash 工具无需重启即可恢复；重启也可以。
 
 ## 限制
 
