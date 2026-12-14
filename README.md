@@ -167,6 +167,21 @@ ssh -F ~/.dsh/state/sbx/ssh_config -T -o BatchMode=yes \
 ```
 
 If this prints `Host key verification failed`, the key is not recorded yet. Check whether the sandbox is running, then check `trust`.
+## With dsh-remote (optional)
+
+If the [dsh-remote](https://www.npmjs.com/package/dsh-remote) plugin is installed, this bundle can register each sandbox as one of its machines. dsh-remote then drives the sandbox over SSH with its own system-ssh backend, so `rw_exec`, `rw_edit`, `rw_list_dir` and the rest work in the sandbox without the execution-host daemon, and therefore without the codec problem described under Limits.
+
+For that, `ssh` must resolve `<name>.sbx`. Add one line to `~/.ssh/config`:
+
+```
+Include ~/.dsh/state/sbx/ssh_config
+```
+
+`sbx setup ssh` does not help here: it writes a `Match originalhost` block, and dsh-remote's config parser treats `Match` as an unknown section. It resolves concrete `Host` blocks, which this bundle already generates.
+
+Once the alias resolves, the next refresh registers a machine named `Docker Sandbox <name>` (id `sbx-<name>`). Removing the sandbox removes its machine; a machine you delete in dsh-remote is not added again. Turn the integration off with `dshRemote: false` on the `sbx-configgen` row.
+
+Note that dsh-remote stays a tool layer: its `rw_*` tools reach the sandbox, but DSH's own `bash`, `read` and `write` still run on the host unless you also enable sandbox mode below.
 
 ## Sandbox mode: run every bash command in one sandbox
 

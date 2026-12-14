@@ -167,6 +167,21 @@ ssh -F ~/.dsh/state/sbx/ssh_config -T -o BatchMode=yes \
 ```
 
 如果这里报 `Host key verification failed`，说明密钥还没记上。先看沙箱是不是在运行，再看 `trust` 设的是哪个值。
+## 和 dsh-remote 配合（可选）
+
+装了 [dsh-remote](https://www.npmjs.com/package/dsh-remote) 的话，本 bundle 可以把每个沙箱注册成它的机器。dsh-remote 会用自己的系统 ssh 后端连沙箱，于是 `rw_exec`、`rw_edit`、`rw_list_dir` 等工具能在沙箱里跑——不经过执行主机 daemon，也就不受「限制」里那个编解码问题的影响。
+
+前提是系统 `ssh` 能解析 `<name>.sbx`。给 `~/.ssh/config` 加一行：
+
+```
+Include ~/.dsh/state/sbx/ssh_config
+```
+
+`sbx setup ssh` 在这条路上帮不上忙：它写的是 `Match originalhost` 块，而 dsh-remote 的配置解析把 `Match` 当成未知段。它能解析的是具体的 `Host` 块，这正是本 bundle 生成的格式。
+
+地址可解析之后，下一次刷新会注册一台名叫 `Docker Sandbox <name>` 的机器（id 为 `sbx-<name>`）。沙箱被删时机器也删掉；你在 dsh-remote 里手动删掉的机器不会被加回来。不想要这个联动，在 `sbx-configgen` 行上设 `dshRemote: false`。
+
+dsh-remote 始终是工具层：它的 `rw_*` 工具能进沙箱，但 DSH 自己的 `bash`、`read`、`write` 除非同时启用下面的沙箱模式，否则仍在宿主执行。
 
 ## 沙箱模式：让所有 bash 命令跑在一个沙箱里
 
