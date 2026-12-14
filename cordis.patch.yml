@@ -33,10 +33,18 @@
         # `ssh` settings apply to every sandbox. With `node` absent, the transport
         # provisions Node 24 inside the sandbox, which needs network access there:
         #   sbx policy allow network --sandbox <name> nodejs.org:443 registry.npmjs.org:443
-        # Point `node` at a Node already on the sandbox PATH to skip that download
-        # (required for sandboxes whose network policy stays closed):
-        # ssh:
-        #   node: node
+        # The archive is about 50 MB, so the 12 s product default fails on any slow
+        # link; 120 s covers roughly 2 MB/s on the destination or on this host.
+        # Point `node` at a Node already on the sandbox PATH to skip the download
+        # entirely. It must be the same major release as the DSH runtime: the daemon
+        # speaks node:v8 frames, and a different V8 rejects them.
+        ssh:
+          bootstrap:
+            node:
+              downloadTimeoutMs: 120000
+            ripgrep:
+              downloadTimeoutMs: 60000
+              setupTimeoutMs: 120000
     - id: tool-exec-host
       name: '@deepseek-ai/dsh-tool-exec-host'
     - id: client-ui-exec-host
