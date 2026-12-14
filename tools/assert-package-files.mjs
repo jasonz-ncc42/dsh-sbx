@@ -8,6 +8,7 @@ const REQUIRED = [
   'package.json',
   'index.js',
   'cordis.patch.yml',
+  'sandbox.js',
   'README.md',
   'LICENSE',
   'icon.svg',
