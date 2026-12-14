@@ -168,6 +168,34 @@ ssh -F ~/.dsh/state/sbx/ssh_config -T -o BatchMode=yes \
 
 如果这里报 `Host key verification failed`，说明密钥还没记上。先看沙箱是不是在运行，再看 `trust` 设的是哪个值。
 
+## 沙箱模式：让所有 bash 命令跑在一个沙箱里
+
+这是 **Host** 通路连不上时的替代方案。DSH Desktop 0.3.0-rc.1 的执行主机握手会失败（见「限制」），但 DSH 的 bash 走的是 `ctx.sandbox.confine(argv, policy)` 这个接缝，不跨进程。本 bundle 为它提供了 provider：返回 `sbx exec <name> -- <argv>`。
+
+在 profile 补丁里启用，然后 **重启** DSH：
+
+```yaml
+- id: sandbox
+  disabled: true
+- insert:
+    - id: sandbox-sbx
+      name: 'dsh-sbx/sandbox'
+      config:
+        sandbox: <你的沙箱名>
+```
+
+会发生什么：
+
+- 受限的 bash 调用改为在那个沙箱里执行（`danger-full-access` 不受影响）。
+- 文件工具（`read`、`write`、`edit`、`glob`、`grep`）仍在宿主执行。工作区必须在沙箱里以**相同的绝对路径**挂载，否则两边看到的不是同一批文件。
+- 沙箱里要有命令需要的工具链。新建的 `shell` 沙箱没有 Node。
+- 对整个 profile 生效，不再是按会话选 Host。
+- 去掉这两条并重启，就切回本地。
+
+热重载这个切换不可靠：应用运行时禁用旧 provider，bash 工具可能一直缺席，直到把 profile 恢复。重启可以干净地接管。
+
+在干净 host 上验证过：切换后 `ctx.shell.execute()` 返回的 `uname -a` 来自沙箱（`Linux dsh-probe … aarch64`），`sandbox.mode: workspace-write`，`enforcement: full`。
+
 ## 限制
 
 - 只有支持 host 路由的工具会跑远程，其他工具在远程 Host 上失败是设计如此。

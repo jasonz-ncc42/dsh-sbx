@@ -168,6 +168,34 @@ ssh -F ~/.dsh/state/sbx/ssh_config -T -o BatchMode=yes \
 
 If this prints `Host key verification failed`, the key is not recorded yet. Check whether the sandbox is running, then check `trust`.
 
+## Sandbox mode: run every bash command in one sandbox
+
+This is the fallback for when the **Host** path cannot connect. DSH Desktop 0.3.0-rc.1 fails its execution-host handshake (see Limits), but the bash half of DSH routes through `ctx.sandbox.confine(argv, policy)`, which never crosses a process boundary. This bundle ships a provider for that seam: it returns `sbx exec <name> -- <argv>`.
+
+Enable it in your profile patch, then **restart** DSH:
+
+```yaml
+- id: sandbox
+  disabled: true
+- insert:
+    - id: sandbox-sbx
+      name: 'dsh-sbx/sandbox'
+      config:
+        sandbox: <your-sandbox>
+```
+
+What changes:
+
+- Confined bash calls run in that sandbox instead of this machine (`danger-full-access` is left alone).
+- File tools (`read`, `write`, `edit`, `glob`, `grep`) still run on the host. Your workspace must be mounted at the same absolute path in the sandbox, or the two sides edit different files.
+- The sandbox needs the toolchain the commands use. A fresh `shell` sandbox has no Node.
+- It applies to the whole profile: no per-session Host selection.
+- Swap it back to local by removing both entries and restarting.
+
+Hot-reloading the swap is not reliable: when the old provider is disabled while the app runs, the bash tool can be missing until the profile is restored. A restart adopts it cleanly.
+
+Verified on a clean host: with the swap, `ctx.shell.execute()` returns `uname -a` output from the sandbox (`Linux dsh-probe … aarch64`), `sandbox.mode: workspace-write`, `enforcement: full`.
+
 ## Limits
 
 - Only tools with an execution-host route run remotely. Other tools fail on a remote Host by design.
