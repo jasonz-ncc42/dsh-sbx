@@ -3,7 +3,7 @@
 [English](./DESIGN.md) · 中文
 
 状态：描述 `dsh-sbx` 0.3.x，最后更新 2026-12-14。
-本文记录设计与背后的取舍。用户指南见 [README](../README.zh.md)，版本历史见 [CHANGELOG](../CHANGELOG.md)。英文版见 [DESIGN.md](./DESIGN.md)，如有出入以英文版为准。
+本文记录设计与背后的取舍。用户指南见 [README](../README.md)，版本历史见 [CHANGELOG](../CHANGELOG.md)。英文版见 [DESIGN.md](./DESIGN.md)，如有出入以英文版为准。
 
 ## 范围
 

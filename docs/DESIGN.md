@@ -3,7 +3,7 @@
 English · [中文](./DESIGN.zh.md)
 
 Status: describes `dsh-sbx` 0.3.x, last updated 2026-12-14.
-This document records the design and the reasons behind it. The [README](../README.md) is the user guide; the [CHANGELOG](../CHANGELOG.md) lists version history.
+This document records the design and the reasons behind it. The [README](../README.en.md) is the user guide; the [CHANGELOG](../CHANGELOG.md) lists version history.
 
 ## Scope
 
