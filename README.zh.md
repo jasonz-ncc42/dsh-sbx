@@ -21,6 +21,7 @@
     <a href="#为什么官方那套看不见-sbx">为什么官方那套看不见 sbx</a> ·
     <a href="#和别的做法比">和别的做法比</a> ·
     <a href="#怎么工作">怎么工作</a> ·
+    <a href="https://github.com/jasonz-ncc42/dsh-sbx/blob/main/docs/DESIGN.zh.md">设计</a> ·
     <a href="#要求">要求</a> ·
     <a href="#安装">安装</a> ·
     <a href="#快速开始">快速开始</a> ·
@@ -117,6 +118,8 @@ DSH 0.3.0-rc.1 已经带了执行主机栈：注册表、SSH transport、工具�
 2. 同一个插件用一次免认证 ssh 探测把每个沙箱的主机密钥记进 `$DSH_HOME/state/exec-host-ssh/known_hosts`；`~/.ssh` 既不用于信任判定，也不会被改。
 3. 同一个插件把帧 shim 装进每个运行中的沙箱（`nodeShim`，默认开）：`/home/agent/.local/bin/dsh-sbx-node` 和 `dsh-sbx-filter.mjs`。bundle 的 `exec-host-ssh-config` 行把 `ssh.node` 指向这个 shim，transport 就通过它启动 daemon。shim 只改写 host→daemon 帧的版本字节，其他调用就是普通 Node。
 4. 官方的 `exec-host-ssh-config` 把每个别名注册成执行主机，`tool-exec-host` 负责工具路由，`client-ui-exec-host` 画 Host 那一行。
+
+插件生命周期和一次工具调用的示意图、帧 shim 的细节、方案取舍都在[设计文档](https://github.com/jasonz-ncc42/dsh-sbx/blob/main/docs/DESIGN.zh.md)里。
 
 ## 要求
 

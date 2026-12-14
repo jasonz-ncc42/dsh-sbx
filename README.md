@@ -21,6 +21,7 @@
     <a href="#why-the-stock-stack-misses-sbx">Why the stock stack misses sbx</a> ·
     <a href="#how-it-compares">How it compares</a> ·
     <a href="#how-it-works">How it works</a> ·
+    <a href="https://github.com/jasonz-ncc42/dsh-sbx/blob/main/docs/DESIGN.md">Design</a> ·
     <a href="#requirements">Requirements</a> ·
     <a href="#install">Install</a> ·
     <a href="#quick-start">Quick start</a> ·
@@ -117,6 +118,8 @@ The third row is a different approach: put the whole DSH, model requests include
 2. The same plugin records each sandbox's SSH host key in `$DSH_HOME/state/exec-host-ssh/known_hosts` (one unauthenticated ssh probe; `~/.ssh` is neither read for trust nor modified).
 3. The same plugin installs the frame shim into each running sandbox (`nodeShim`, on by default): `/home/agent/.local/bin/dsh-sbx-node` and `dsh-sbx-filter.mjs`. The bundle's `exec-host-ssh-config` row sets `ssh.node` to that shim, so the transport launches the daemon through it. The shim rewrites only the version byte of host-to-daemon frames; every other invocation is plain Node.
 4. The shipped `exec-host-ssh-config` registers each alias as an execution host, `tool-exec-host` routes the calls, and `client-ui-exec-host` draws the Host row.
+
+The [design document](https://github.com/jasonz-ncc42/dsh-sbx/blob/main/docs/DESIGN.md) has diagrams for the plugin lifecycle and a tool call, the frame-shim details, and the alternatives considered.
 
 ## Requirements
 
