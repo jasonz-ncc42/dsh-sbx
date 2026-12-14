@@ -2,7 +2,7 @@
   <img src="./icon.svg" width="64" alt="dsh-sbx icon" />
   <h1>dsh-sbx</h1>
   <p><b>在 Docker Sandboxes 里运行 DeepSeek Harness 的 agent。</b><br/>
-  把一个沙箱选成 Session 的 Host，agent 的命令和文件工具就都在它的 microVM 里跑。</p>
+  把沙箱选成 Session 的 Host，agent 的命令和文件工具就都在它的 microVM 里跑。</p>
 
   <p>
     <a href="https://github.com/jasonz-ncc42/dsh-sbx/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/jasonz-ncc42/dsh-sbx/actions/workflows/ci.yml/badge.svg" /></a>
@@ -17,19 +17,20 @@
   </p>
 
   <p>
-    <a href="#它解决什么">它解决什么</a> ·
-    <a href="#为什么官方那套看不见-sbx">为什么官方那套看不见 sbx</a> ·
-    <a href="#和别的做法比">和别的做法比</a> ·
-    <a href="#怎么工作">怎么工作</a> ·
-    <a href="https://github.com/jasonz-ncc42/dsh-sbx/blob/main/docs/DESIGN.zh.md">设计</a> ·
+    <a href="#背景">背景</a> ·
+    <a href="#这个插件做什么">这个插件做什么</a> ·
     <a href="#要求">要求</a> ·
     <a href="#安装">安装</a> ·
     <a href="#快速开始">快速开始</a> ·
+    <a href="#怎么工作">怎么工作</a> ·
+    <a href="#和其他方案比较">和其他方案比较</a> ·
+    <a href="https://github.com/jasonz-ncc42/dsh-sbx/blob/main/docs/DESIGN.md">设计</a> ·
     <a href="#配置">配置</a> ·
     <a href="#主机密钥和帧-shim">主机密钥和帧 shim</a> ·
     <a href="#沙箱模式">沙箱模式</a> ·
+    <a href="#限制">限制</a> ·
     <a href="#卸载">卸载</a> ·
-    <a href="#限制">限制</a>
+    <a href="#开发">开发</a>
   </p>
 </div>
 
@@ -44,83 +45,43 @@ New Session → Host：sbx-<name>.sbx → 挂载的工作区路径
   write  → 你本机项目看到的同一批文件
 ```
 
-## 它解决什么
+## 背景
 
-Agent 说它要跑 `npm test`、`make`、或者某段脚手架脚本。这些是你还没读过的代码；没有沙箱 Host 时，它们就跑在你的机器上：你的内核、你的 Docker daemon、你的家目录。
+Agent 要跑 `npm test`、`make`，或者某段脚手架脚本。这些是你还没读过的代码；没有沙箱 Host 时，它们就跑在你的机器上：你的内核、你的 Docker daemon、你的家目录。DSH 能在宿主上用 bwrap/landlock 限制 `bash`，但那是进程级沙箱，和宿主共用内核和文件系统。
 
-DSH 能在宿主上用 bwrap/landlock 限制 `bash`，但那是进程级沙箱，和宿主共用内核和文件系统。Docker Sandboxes 是 microVM：独立内核、独立 Docker Engine，出网默认全拒、按主机名放行；工作区挂在与宿主相同的绝对路径上，所以文件工具和本地项目看到的是同一批文件。
+DSH 已经自带「把工具放到另一台机器上执行」的机制。每个 Session 有一个 **Host**（在 New Session 里选），给那些支持执行主机的工具用：`bash`、`read`、`write`、`edit`、`apply_patch`、`glob`、`grep`。不选时 Host 是本机，工具就在运行 DSH 的这台机器上跑；选了远程 Host，DSH 会用 SSH 把工具定义送到那台机器上的 daemon 里执行。
 
-dsh-sbx 通过 DSH 原生的执行主机机制把两边接起来：把一个沙箱选成 Session 的 **Host**，带执行主机路由的工具调用就会进沙箱：
+### sbx 是什么
 
-| 在沙箱里 | 在宿主上 |
+Docker Sandboxes（命令行是 `sbx`）是 Docker 提供的沙箱。每个沙箱是一台 microVM：有自己的 Linux 内核和 Docker Engine。它可以把宿主的一个目录挂载到相同的绝对路径，并提供一个 SSH 入口（沙箱里没有 sshd）。`sbx` 负责创建、启停沙箱，以及出网白名单、密钥这些策略。沙箱里的命令和文件操作跑在 microVM 里，不会碰宿主的内核、Docker daemon 和家目录。
+
+所以 sbx 本来可以当这个 Host。但 DSH 官方那套目前还接不上：
+
+1. Host 发现器读 OpenSSH 配置，只接受具体的 `Host` 别名；`sbx setup ssh` 写的是通配 `Host *.sbx`。
+2. DSH 的 transport 要求主机密钥先被记录，而且内置工具不会弹确认；否则第一次远程调用会失败。
+3. DSH Desktop 的 Host 跑在 Electron 的 V8 里，写出的 `node:v8` 帧版本和沙箱里官方 Node 的 daemon 不兼容，握手会被拒绝。CLI 的 Host 跑官方 Node，不受影响。
+
+dsh-sbx 补的就是这三处；完整细节在[设计文档](https://github.com/jasonz-ncc42/dsh-sbx/blob/main/docs/DESIGN.md)。分工是：
+
+| 部分 | 负责 |
 |---|---|
-| `bash`、`read`、`write`、`edit`、`apply_patch`、`glob`、`grep` | DSH 的 agent 循环、模型请求、Session 存储、UI、插件代码、web 工具，以及其他没有执行主机路由的工具 |
+| DSH Desktop | agent 循环、模型请求、Session 存储、UI；Host 选项和执行主机栈（连接、工具路由） |
+| Docker Sandboxes（sbx） | microVM、工作区挂载、SSH 入口、出网/密钥/沙箱生命周期 |
+| dsh-sbx | 让沙箱出现在 Host 列表里：写具体的 ssh 配置、记录 host key、安装 Desktop 的帧 shim |
 
-宿主负责运行 DSH 本身，不运行 agent 的命令和文件操作。没有执行主机路由的工具在远程 Host 上不会运行：调用会失败（"runs only on the local host"），那部分工作需要切回本地 Host 的 Session。
+## 这个插件做什么
 
-Session 的沙箱策略在沙箱内仍然生效：daemon 按 Session 的权限预设用 `bwrap` 限制命令。选 `danger-full-access`，agent 在 VM 里就是完全权限，边界由 microVM 承担。
+选一个沙箱 Host 后：
 
-## 为什么官方那套看不见 sbx
+| | 默认（本地 Host） | 选了沙箱 Host |
+|---|---|---|
+| `bash` | 宿主 | 沙箱 |
+| `read`、`write`、`edit`、`apply_patch`、`glob`、`grep` | 宿主 | 沙箱 |
+| agent 循环、模型请求、Session 存储、UI、插件代码、web 工具和其他没有执行主机路由的工具 | 宿主 | 宿主 |
 
-DSH 0.3.0-rc.1 已经带了执行主机栈：注册表、SSH transport、工具路由、New Session 的 **Host** 选项。机器上有一堆沙箱，Host 列表仍是空的；填上之后，DSH Desktop 的握手会失败。原因有三，都在源码里：
+宿主只运行 DSH 本身，不执行 agent 的命令或文件操作。没有执行主机路由的工具在远程 Host 上不会运行；调用会失败（"runs only on the local host"），那部分工作需要本地 Host 的 Session。
 
-1. 发现器读 OpenSSH 配置，只接受具体的 `Host` 别名，通配直接跳过。而 `sbx setup ssh` 只写一条通配：
-
-   ```
-   Host *.sbx
-   ```
-
-2. transport 对主机密钥严格校验。没记录过的密钥，只有在 `ssh.hostKeys` 里写死指纹，或发起调用的那一方传 `confirm` 回调才接受。内置工具没有传，所以第一次远程调用会失败：
-
-   ```
-   EXEC_HOST_SSH_HOST_KEY_UNTRUSTED
-   ```
-
-   把报错里的指纹填进去能用，但沙箱一重建就会换新密钥。
-
-3. DSH Desktop 的 Host 跑在 Electron 的 V8 里，`node:v8` 帧格式是 `0xff10`；执行 daemon 跑官方 Node，只认 `0xff0f`。daemon 会拒掉握手：`invalid or unsupported version`。这是上游问题，和沙箱无关（[discussion #15441](https://github.com/deepseek-ai/deepseek-harness/discussions/15441)）。CLI 的 Host 跑官方 Node，不受影响。
-
-这个插件把三处都补上：用 `sbx ls` 做发现，用与 `sbx setup ssh` 同款的免认证探测记录主机密钥，再用每个沙箱里一个小 Node shim 解决 Desktop 的帧格式问题。连接、协议、工具路由和 Host 那一行都是官方组件。
-
-## 和别的做法比
-
-| | `bash` 跑在 | 文件工具在哪 | 内核 | 出网 | DSH 界面 |
-|---|---|---|---|---|---|
-| 裸 DSH | 宿主 | 宿主 | 你的 | 不限制 | 完整 |
-| DSH 内置沙箱 | 宿主上的受限进程 | 宿主 | 你的 | 不限制 | 完整 |
-| DSH 装在 sbx kit 里 | 沙箱 | 沙箱 | 沙箱自己的 | `sbx` 白名单 | 另装一份 DSH |
-| **dsh-sbx**，沙箱 Host | microVM | 沙箱 | 沙箱自己的 | `sbx` 白名单 | 完整，本地项目文件通过挂载可见 |
-
-第三行是另一种思路：整个 DSH 连同模型请求一起进沙箱，适合 CI 里跑一次性任务，代价是桌面窗口。本 bundle 的模型请求仍从宿主进程发出，所以 API key 不进沙箱。
-
-## 怎么工作
-
-```
-┌─────────────── DSH（宿主）────────────────────┐
-│ dsh-sbx bundle                                  │
-│  ├─ sbx-configgen   sbx ls → ssh_config         │
-│  │                  + 主机密钥 + 帧 shim        │
-│  ├─ exec-host           （官方）                │
-│  ├─ exec-host-ssh-config（官方）                │
-│  ├─ tool-exec-host      （官方）                │
-│  └─ client-ui-exec-host （官方）                │
-└──────▲───────────────────────────┬──────────────┘
-       │ ssh <name>.sbx            │ ssh_config
-       │ （ProxyCommand: sbx）      │
-┌──────┴───────────────────────────▼──────────────┐
-│ Docker Sandbox（microVM）                       │
-│  node daemon（经帧 shim 启动）                   │
-│  没有 sshd，SSH 终止在 sbx daemon 上             │
-│  bash 和文件工具的定义在这里运行                 │
-└─────────────────────────────────────────────────┘
-```
-
-1. `sbx-configgen` 每 5 秒读一次 `sbx ls --format json`，给每个可用沙箱在 `$DSH_HOME/state/sbx/ssh_config` 写一条具体的 `Host <name>.sbx`。工作区或宿主挂载没了的沙箱会被跳过（`sbx ls` 报 `workspace_missing` 或 `mount_missing`）。
-2. 同一个插件用一次免认证 ssh 探测把每个沙箱的主机密钥记进 `$DSH_HOME/state/exec-host-ssh/known_hosts`；`~/.ssh` 既不用于信任判定，也不会被改。
-3. 同一个插件把帧 shim 装进每个运行中的沙箱（`nodeShim`，默认开）：`/home/agent/.local/bin/dsh-sbx-node` 和 `dsh-sbx-filter.mjs`。bundle 的 `exec-host-ssh-config` 行把 `ssh.node` 指向这个 shim，transport 就通过它启动 daemon。shim 只改写 host→daemon 帧的版本字节，其他调用就是普通 Node。
-4. 官方的 `exec-host-ssh-config` 把每个别名注册成执行主机，`tool-exec-host` 负责工具路由，`client-ui-exec-host` 画 Host 那一行。
-
-插件生命周期和一次工具调用的示意图、帧 shim 的细节、方案取舍都在[设计文档](https://github.com/jasonz-ncc42/dsh-sbx/blob/main/docs/DESIGN.zh.md)里。
+Session 的沙箱策略在沙箱内照样生效：daemon 按 Session 的权限预设用 `bwrap` 限制命令。选 `danger-full-access`，agent 在 VM 里就是完全权限，边界由 microVM 承担。
 
 ## 要求
 
@@ -166,6 +127,46 @@ git 安装不会自动更新。升级要重跑 `dsh plugin add`。npm 发布在�
 
 Host 是按 Session 记的。新 Session 默认在本地 Host，需要重新选。
 
+## 怎么工作
+
+```
+┌─────────────── DSH（宿主）────────────────────┐
+│ dsh-sbx bundle                                  │
+│  ├─ sbx-configgen   sbx ls → ssh_config         │
+│  │                  + 主机密钥 + 帧 shim        │
+│  ├─ exec-host           （官方）                │
+│  ├─ exec-host-ssh-config（官方）                │
+│  ├─ tool-exec-host      （官方）                │
+│  └─ client-ui-exec-host （官方）                │
+└──────▲───────────────────────────┬──────────────┘
+       │ ssh <name>.sbx            │ ssh_config
+       │ （ProxyCommand: sbx）      │
+┌──────┴───────────────────────────▼──────────────┐
+│ Docker Sandbox（microVM）                       │
+│  node daemon（经帧 shim 启动）                   │
+│  没有 sshd，SSH 终止在 sbx daemon 上             │
+│  bash 和文件工具的定义在这里运行                 │
+└─────────────────────────────────────────────────┘
+```
+
+1. `sbx-configgen` 每 5 秒读一次 `sbx ls --format json`，给每个可用沙箱在 `$DSH_HOME/state/sbx/ssh_config` 写一条具体的 `Host <name>.sbx`。工作区或宿主挂载没了的沙箱会被跳过（`sbx ls` 报 `workspace_missing` 或 `mount_missing`）。
+2. 同一个插件用一次免认证 ssh 探测把每个沙箱的主机密钥记进 `$DSH_HOME/state/exec-host-ssh/known_hosts`；`~/.ssh` 既不用于信任判定，也不会被改。
+3. 同一个插件把帧 shim 装进每个运行中的沙箱（`nodeShim`，默认开）：`/home/agent/.local/bin/dsh-sbx-node` 和 `dsh-sbx-filter.mjs`。bundle 的 `exec-host-ssh-config` 行把 `ssh.node` 指向这个 shim，transport 就通过它启动 daemon。shim 只改写 host→daemon 帧的版本字节，其他调用就是普通 Node。
+4. 官方的 `exec-host-ssh-config` 把每个别名注册成执行主机，`tool-exec-host` 负责工具路由，`client-ui-exec-host` 画 Host 那一行。
+
+插件生命周期和一次工具调用的示意图、帧 shim 的细节、方案取舍都在[设计文档](https://github.com/jasonz-ncc42/dsh-sbx/blob/main/docs/DESIGN.md)里。
+
+## 和其他方案比较
+
+| | `bash` 跑在 | 文件工具在哪 | 内核 | 出网 | DSH 界面 |
+|---|---|---|---|---|---|
+| 裸 DSH | 宿主 | 宿主 | 你的 | 不限制 | 完整 |
+| DSH 内置沙箱 | 宿主上的受限进程 | 宿主 | 你的 | 不限制 | 完整 |
+| DSH 装在 sbx kit 里 | 沙箱 | 沙箱 | 沙箱自己的 | `sbx` 白名单 | 另装一份 DSH |
+| **dsh-sbx**，沙箱 Host | microVM | 沙箱 | 沙箱自己的 | `sbx` 白名单 | 完整，本地项目文件通过挂载可见 |
+
+第三行是另一种思路：整个 DSH 连同模型请求一起进沙箱，适合 CI 里跑一次性任务，代价是桌面窗口。本 bundle 的模型请求仍从宿主进程发出，所以 API key 不进沙箱。
+
 ## 配置
 
 覆盖 profile 的 `cordis.patch.yml` 里的 `sbx-configgen` 行。patch 会整体替换 `config` 对象，需要的 key 要全部重写：
@@ -186,7 +187,7 @@ bundle 的 `exec-host-ssh-config` 行把 `ssh.node` 指向 shim。如果你在�
 
 ### 主机密钥
 
-`dsh-exec-host-ssh` 对没记录过的密钥是严格校验的：没有它，每次远程调用都会失败，哪怕你在终端里 `ssh <name>.sbx` 是通的。插件在第一次见到密钥时记录它，范围限于这个 harness home：
+`dsh-exec-host-ssh` 对没记录过的密钥是严格校验的：没有它，每次远程调用都会失败（`EXEC_HOST_SSH_HOST_KEY_UNTRUSTED`），哪怕你在终端里 `ssh <name>.sbx` 是通的。插件在第一次见到密钥时记录它，范围限于这个 harness home：
 
 - `$DSH_HOME/state/exec-host-ssh/known_hosts`：接受的密钥，权限 0600
 - `$DSH_HOME/state/sbx/trusted.json`：每个密钥对应哪个沙箱实例（`created_at`）
@@ -206,11 +207,11 @@ ssh -F ~/.dsh/state/sbx/ssh_config -T -o BatchMode=yes \
 
 ### 帧 shim
 
-Desktop 的 Host 跑在 Electron 的 V8 里，`node:v8` 帧格式是 `0xff10`；daemon 跑官方 Node，只认 `0xff0f`。载荷其余部分是兼容的。shim 是 `/home/agent/.local/bin/dsh-sbx-node` 里的一个 shell 包装脚本加它旁边的过滤脚本。transport 以 `ssh.node … serve --stdio` 启动 daemon；包装脚本随后启动真正的 Node，并把 stdin 接到过滤器上，把每个 host→daemon 帧的第 2 个字节从 `0x10` 改成 `0x0f`。daemon 发回的帧本来就是 `0xff0f`，Electron 能读；其他调用直接透传。
+Desktop 的 Host 跑在 Electron 的 V8 里，`node:v8` 帧格式是 `0xff10`；daemon 跑官方 Node，只认 `0xff0f`。载荷其余部分是兼容的。shim 是 `/home/agent/.local/bin/dsh-sbx-node` 里的一个 shell 包装脚本加它旁边的过滤脚本。transport 以 `ssh.node … serve --stdio` 启动 daemon；包装脚本随后启动真正的 Node，并把 stdin 接到过滤器上，把每个 host→daemon 帧的第 2 个字节从 `0x10` 改成 `0x0f`。daemon 发回的帧本来就是 `0xff0f`，Electron 能读；其他调用直接透传。CLI 的 Host 跑官方 Node，本来就不受这个帧问题影响。
 
 插件把这两个文件装进运行中的沙箱（`nodeShim`，默认开），并在 `$DSH_HOME/state/sbx/node-shim.json` 记录沙箱实例，所以重建后的沙箱会重新装。包装脚本嵌入的是安装时通过 `command -v node` 解析到的路径。
 
-在 DSH Desktop 0.3.0-rc.1 + sbx 0.54.0 上验证过：走 shim 的 `execHosts.capabilities()` 返回了 `platform: linux`、工作区路径作为 `cwd` 和 bwrap 强制；通过 `execHosts.define()` 在 daemon 上跑的定义返回 `Linux dsh-ws … aarch64`、用户 `agent` 和工作区路径。Host 是沙箱的 Session 里，`bash`、`read`、`write`、`grep` 都在沙箱中运行；只在宿主上存在的路径从 `read` 和 `grep` 里找不到。
+在 DSH Desktop 0.3.0-rc.1 + sbx 0.54.0 上验证过：走 shim 的 `execHosts.capabilities()` 返回了 `platform: linux`、工作区路径作为 `cwd` 和 bwrap 强制；通过 `execHosts.define()` 在 daemon 上跑的定义返回 `Linux ... aarch64`、用户 `agent` 和工作区路径。Host 是沙箱的 Session 里，`bash`、`read`、`write`、`grep` 都在沙箱中运行；只在宿主上存在的路径从 `read` 和 `grep` 里找不到。
 
 这是对 [discussion #15441](https://github.com/deepseek-ai/deepseek-harness/discussions/15441) 的绕过。上游修好后设 `nodeShim: false` 并去掉 `ssh.node`，transport 就会自己下载 Node。
 
@@ -240,22 +241,11 @@ DSH 的 bash 走的是 `ctx.sandbox.confine(argv, policy)` 这个接缝，不跨
 - 它作用于整个 profile：没有按 Session 的 Host 选择。
 - 去掉这两项并重启，就切回本地。
 
-在 DSH Desktop 0.3.0-rc.1 上用挂载了工作区的沙箱（`dsh-ws`，预装了 Node）验证过：切换后 `bash` 工具报告 `Linux dsh-ws … aarch64`、用户 `agent` 和工作区路径；宿主专有目录（`/Users/albertzhuyq/MacWorkSpace`）在沙箱里看不到，而沙箱里写的文件出现在宿主上。
+在 DSH Desktop 0.3.0-rc.1 上用挂载了工作区的沙箱（预装了 Node）验证过：切换后 `bash` 工具报告沙箱的 Linux 内核、用户 `agent` 和工作区路径；只在宿主上存在的目录在沙箱里看不到，而沙箱里写的文件会出现在宿主上。
 
 这个模式下只有 bash 进沙箱。`read`、`write`、`edit`、`glob`、`grep`、终端和其他子进程工具仍在宿主上，所以在 `danger-full-access` 下，这些工具仍然能改挂载工作区之外的宿主文件。在文件工具也能路由进沙箱之前，这些工具保持 Session 的 `workspace-write`。
 
 在 DSH 运行时编辑 profile patch 也能切换：provider 会等旧的沙箱 provider 释放接缝，bash 工具随后恢复，不用重启。重启当然也可以。
-
-## 卸载
-
-在桌面端的 Plugins 页面卸载 bundle，或运行 `dsh plugin --profile desktop remove dsh-sbx`。然后删除它写出的状态（`$DSH_HOME` 默认是 `~/.dsh`）：
-
-```sh
-rm -rf "$DSH_HOME/state/sbx"                          # ssh_config、trusted.json、node-shim.json
-rm -f  "$DSH_HOME/state/exec-host-ssh/known_hosts"    # 为沙箱记录的主机密钥
-```
-
-如果这个 profile 还用了其他 SSH 执行主机，只删 known_hosts 里 `*.sbx` 的条目，别删整个文件。如果 profile patch 覆盖过 `exec-host-ssh-config`，把那段覆盖也删掉。沙箱里留下的 shim 在没人通过它们启动 daemon 后就不起作用；`sbx rm` 会随沙箱一起删掉。
 
 ## 限制
 
@@ -267,6 +257,17 @@ rm -f  "$DSH_HOME/state/exec-host-ssh/known_hosts"    # 为沙箱记录的主机
 - Desktop 需要帧 shim（见上），shim 又需要沙箱里有 Node。两者都是对 [discussion #15441](https://github.com/deepseek-ai/deepseek-harness/discussions/15441) 的绕过。
 - Windows 未测。
 - 模型请求和没有执行主机路由的工具仍在宿主上运行。沙箱是 agent 命令和文件操作的边界，不是 DSH 所有行为的边界。
+
+## 卸载
+
+在桌面端的 Plugins 页面卸载 bundle，或运行 `dsh plugin --profile desktop remove dsh-sbx`。然后删除它写出的状态（`$DSH_HOME` 默认是 `~/.dsh`）：
+
+```sh
+rm -rf "$DSH_HOME/state/sbx"                          # ssh_config、trusted.json、node-shim.json
+rm -f  "$DSH_HOME/state/exec-host-ssh/known_hosts"    # 为沙箱记录的主机密钥
+```
+
+如果这个 profile 还用了其他 SSH 执行主机，只删 known_hosts 里 `*.sbx` 的条目，别删整个文件。如果 profile patch 覆盖过 `exec-host-ssh-config`，把那段覆盖也删掉。沙箱里留下的 shim 在没人通过它们启动 daemon 后就不起作用；`sbx rm` 会随沙箱一起删掉。
 
 ## 开发
 
