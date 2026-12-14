@@ -174,7 +174,7 @@ ssh -F ~/.dsh/state/sbx/ssh_config -T -o BatchMode=yes \
 - SSH 不转发环境变量。要 token 的话，放沙箱文件里，或者用 sbx 的 secret。
 - 远程命令按会话的沙箱策略执行，由 daemon 的 `bwrap` 约束。目标机器没有 `bwrap` 时受限命令会被拒（`SANDBOX_UNAVAILABLE`）。
 - 执行主机是上游的实验特性，升级 DSH 可能变，所以 `engines.dsh` 收在 `>=0.3.0-rc.1 <0.4.0-0`。
-- sbx 不是 DSH 官方支持的对象，反过来也一样。这是集成，不是支持承诺。
+- sbx 不是 DSH 官方支持的对象，反过来也一样。这是集成，不是支持承诺。- **DSH Desktop 0.3.0-rc.1 目前握手过不去。** Desktop 的 Host 跑在 Electron 的 V8（15.2）里，而执行 daemon 固定用官方 Node 24.22.3（V8 13.6）。帧编解码是 `node:v8`，daemon 拒收 Desktop 写出的格式：`Execution host peer sent an undecodable frame: Unable to deserialize cloned data due to invalid or unsupported version.` 这是上游问题，和沙箱无关（[discussion #15441](https://github.com/deepseek-ai/deepseek-harness/discussions/15441)），目前没有任何已发布的 Node 能读 Electron 的格式。Host 本身仍会注册、配置也照常生成，这部分正是本 bundle 负责的。要现在就用执行主机，请走 CLI 而不是 Desktop：新建一个 CLI profile，`dsh plugin --profile <name> add github:jasonz-ncc42/dsh-sbx`，然后 `dsh web --profile <name>`。
 - Windows 没试过。
 
 ## 开发

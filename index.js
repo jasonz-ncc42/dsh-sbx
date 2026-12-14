@@ -330,10 +330,27 @@ function refresh(ctx, sbx, config) {
   recordHostKeys(ctx, sbx, exposed, config)
 }
 
+/**
+ * The shipped exec-host daemon codec is `node:v8`, and the daemon is pinned to stock
+ * Node. Electron writes a newer serialization format that stock Node refuses, so a
+ * Host running under Electron can register an execution host but never complete the
+ * handshake. Say so once instead of leaving the first tool call to explain it.
+ * https://github.com/deepseek-ai/deepseek-harness/discussions/15441
+ */
+function warnAboutFrameCodec(ctx) {
+  const { electron, v8 } = process.versions
+  if (electron === undefined) return
+  ctx.logger?.warn?.(
+    'dsh-sbx: this Host runs under Electron (versions.electron %s, V8 %s). The shipped execution daemon runs stock Node, which cannot decode Electron-written frames, so selecting a sandbox Host fails at the handshake. Run DSH from the CLI until https://github.com/deepseek-ai/deepseek-harness/discussions/15441 is fixed.',
+    electron, v8,
+  )
+}
+
 /** Start one refresh now and repeat it until the plugin is disposed. */
 export function apply(ctx, config) {
   const settingsValue = settings(config)
   const sbx = resolveSbx()
+  warnAboutFrameCodec(ctx)
   refresh(ctx, sbx, settingsValue)
   const timer = setInterval(() => refresh(ctx, sbx, settingsValue), settingsValue.refreshMs)
   timer.unref?.()
