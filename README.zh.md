@@ -224,7 +224,7 @@ dsh-remote 始终是工具层：它的 `rw_*` 工具能进沙箱，但 DSH 自�
 - 远程命令按会话的沙箱策略执行，由 daemon 的 `bwrap` 约束。目标机器没有 `bwrap` 时受限命令会被拒（`SANDBOX_UNAVAILABLE`）。
 - 执行主机是上游的实验特性，升级 DSH 可能变，所以 `engines.dsh` 收在 `>=0.3.0-rc.1 <0.4.0-0`。
 - sbx 不是 DSH 官方支持的对象，反过来也一样。这是集成，不是支持承诺。
-- **Desktop 的帧兼容。** Desktop 的 Host 跑在 Electron 的 V8 里，帧格式是 `node:v8` 的 `0xff10`；执行 daemon 跑官方 Node，只认 `0xff0f`。载荷其余部分兼容，所以本 bundle 会给每个运行中的沙箱装一个 `ssh.node` 小 shim（`nodeShim`，默认开），只改写 host→daemon 帧的版本字节。沙箱的 `PATH` 里要有 Node——新 `shell` 沙箱没有，用预装它的 kit。DSH Desktop 0.3.0-rc.1 上验证过：走 shim 的 `execHosts.capabilities()` 返回 `platform: linux`、工作区路径作为 `cwd`、bwrap 强制。这是针对 [discussion #15441](https://github.com/deepseek-ai/deepseek-harness/discussions/15441) 的绕过；上游修好后设 `nodeShim: false` 并去掉 `ssh.node` 即可。
+- **Desktop 的帧兼容。** Desktop 的 Host 跑在 Electron 的 V8 里，帧格式是 `node:v8` 的 `0xff10`；执行 daemon 跑官方 Node，只认 `0xff0f`。载荷其余部分兼容，所以本 bundle 会给每个运行中的沙箱装一个 `ssh.node` 小 shim（`nodeShim`，默认开），只改写 host→daemon 帧的版本字节。沙箱的 `PATH` 里要有 Node——新 `shell` 沙箱没有，用预装它的 kit。DSH Desktop 0.3.0-rc.1 上验证过：走 shim 的 `execHosts.capabilities()` 返回 `platform: linux`、工作区路径作为 `cwd`、bwrap 强制；通过 `execHosts.define()` 在 daemon 上跑的定义返回 `Linux dsh-ws … aarch64`、用户 `agent`、工作区路径——这正是 bash 和文件工具走的同一条路。这是针对 [discussion #15441](https://github.com/deepseek-ai/deepseek-harness/discussions/15441) 的绕过；上游修好后设 `nodeShim: false` 并去掉 `ssh.node` 即可。
 - Windows 没试过。
 
 ## 开发
