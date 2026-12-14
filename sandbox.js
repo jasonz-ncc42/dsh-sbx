@@ -18,6 +18,12 @@
 /** Cordis plugin name. */
 export const name = 'sandbox-sbx'
 
+/** How often the seam is re-checked while another provider still holds it, in milliseconds. */
+const SEAM_RETRY_MS = 250
+
+/** Takes to wait for another provider to release the seam before giving up. */
+const SEAM_RETRIES = 240
+
 /**
  * @param ctx - owns the seam registration and logging.
  * @param config - `sandbox` names the Docker Sandbox to run in; `sbx` overrides the executable.
@@ -53,17 +59,38 @@ export function apply(ctx, config) {
     },
   }
 
-  if (ctx.get('sandbox') !== undefined) {
-    // Another provider owns the seam. Publish a marker so an operator can confirm
-    // this module loaded, and leave the working sandbox untouched.
-    ctx.provide('sandboxSbx', { sandbox, confine: provider.confine })
-    ctx.logger?.warn?.(
-      'sandbox-sbx: the sandbox seam is already provided, so commands stay local. Disable the local `sandbox` row to run them in Docker Sandbox %s.',
-      sandbox,
-    )
-    return
+  /**
+   * Take the seam when it is free, or wait while the row being disabled still
+   * holds it. In one profile recomposition the old provider can still answer
+   * `ctx.get('sandbox')` while this plugin starts, so a single attempt at apply
+   * time is not enough: the old provider is disposed a moment later.
+   * @returns whether this provider now owns the seam.
+   */
+  function takeSeam() {
+    if (ctx.get('sandbox') !== undefined) return false
+    ctx.provide('sandbox', provider)
+    ctx.logger?.info?.('sandbox-sbx: confined commands now run in Docker Sandbox %s', sandbox)
+    return true
   }
 
-  ctx.provide('sandbox', provider)
-  ctx.logger?.info?.('sandbox-sbx: confined commands now run in Docker Sandbox %s', sandbox)
+  let timer
+  if (!takeSeam()) {
+    let attempts = 0
+    timer = setInterval(() => {
+      if (takeSeam()) {
+        clearInterval(timer)
+        return
+      }
+      attempts += 1
+      if (attempts >= SEAM_RETRIES) {
+        clearInterval(timer)
+        ctx.logger?.warn?.(
+          'sandbox-sbx: the sandbox seam is still held after %d seconds, so commands stay local. Disable the local `sandbox` row and reload this profile.',
+          Math.round((attempts * SEAM_RETRY_MS) / 1000),
+        )
+      }
+    }, SEAM_RETRY_MS)
+    timer.unref?.()
+    ctx.effect?.(() => () => clearInterval(timer), 'sandbox-sbx')
+  }
 }
