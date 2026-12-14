@@ -167,9 +167,11 @@ ssh -F ~/.dsh/state/sbx/ssh_config -T -o BatchMode=yes \
 ```
 
 如果这里报 `Host key verification failed`，说明密钥还没记上。先看沙箱是不是在运行，再看 `trust` 设的是哪个值。
-## 和 dsh-remote 配合（可选）
+## 和 dsh-remote 配合（可选，默认关闭）
 
-装了 [dsh-remote](https://www.npmjs.com/package/dsh-remote) 的话，本 bundle 可以把每个沙箱注册成它的机器。dsh-remote 会用自己的系统 ssh 后端连沙箱，于是 `rw_exec`、`rw_edit`、`rw_list_dir` 等工具能在沙箱里跑——不经过执行主机 daemon，也就不受「限制」里那个编解码问题的影响。
+这只是备选，不是主路径：dsh-remote 是工具层（`rw_*`），而本 bundle 的目标是让 DSH 自己的工具能用上沙箱。
+
+装了 [dsh-remote](https://www.npmjs.com/package/dsh-remote) 的话，在 `sbx-configgen` 行上设 `dshRemote: true`，本 bundle 就会把每个沙箱注册成它的机器。dsh-remote 会用自己的系统 ssh 后端连沙箱，于是 `rw_exec`、`rw_edit`、`rw_list_dir` 等工具能在沙箱里跑——不经过执行主机 daemon，也就不受「限制」里那个编解码问题的影响。
 
 前提是系统 `ssh` 能解析 `<name>.sbx`。给 `~/.ssh/config` 加一行：
 

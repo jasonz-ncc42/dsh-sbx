@@ -88,7 +88,7 @@ function settings(config) {
     trust: trusted === 'all' || trusted === 'none' ? trusted : 'running',
     include: names(sandboxes.include),
     exclude: names(sandboxes.exclude),
-    dshRemote: value.dshRemote !== false,
+    dshRemote: value.dshRemote === true,
   }
 }
 

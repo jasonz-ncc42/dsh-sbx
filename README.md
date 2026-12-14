@@ -167,9 +167,11 @@ ssh -F ~/.dsh/state/sbx/ssh_config -T -o BatchMode=yes \
 ```
 
 If this prints `Host key verification failed`, the key is not recorded yet. Check whether the sandbox is running, then check `trust`.
-## With dsh-remote (optional)
+## With dsh-remote (optional, off by default)
 
-If the [dsh-remote](https://www.npmjs.com/package/dsh-remote) plugin is installed, this bundle can register each sandbox as one of its machines. dsh-remote then drives the sandbox over SSH with its own system-ssh backend, so `rw_exec`, `rw_edit`, `rw_list_dir` and the rest work in the sandbox without the execution-host daemon, and therefore without the codec problem described under Limits.
+This is a fallback, not the main path: dsh-remote is a tool layer (`rw_*`), while this bundle's purpose is to let DSH's own tools reach the sandbox.
+
+If the [dsh-remote](https://www.npmjs.com/package/dsh-remote) plugin is installed, set `dshRemote: true` on the `sbx-configgen` row and this bundle registers each sandbox as one of its machines. dsh-remote then drives the sandbox over SSH with its own system-ssh backend, so `rw_exec`, `rw_edit`, `rw_list_dir` and the rest work in the sandbox without the execution-host daemon, and therefore without the codec problem described under Limits.
 
 For that, `ssh` must resolve `<name>.sbx`. Add one line to `~/.ssh/config`:
 
