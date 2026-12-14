@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Docker Sandboxes",
+    "description": "把会话的工具调用放进 Docker Sandboxes 里执行：每个沙箱在 New Session 中显示为 Host，由 sbx CLI 自动发现。"
+  }
+}

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Docker Sandboxes for DeepSeek Harness">
+  <rect width="128" height="128" rx="28" fill="#0f172a"/>
+  <path d="M64 20 106 43v42L64 108 22 85V43z" fill="#1e293b" stroke="#38bdf8" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M22 43l42 23 42-23M64 66v42" fill="none" stroke="#38bdf8" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M44 51l9 5-9 5" fill="none" stroke="#22d3ee" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M58 61h16" stroke="#22d3ee" stroke-width="5" stroke-linecap="round"/>
+</svg>

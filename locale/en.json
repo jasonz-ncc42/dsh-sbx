@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Docker Sandboxes",
+    "description": "Run a Session's tool calls inside Docker Sandboxes: each sandbox appears as a Host, discovered from the sbx CLI."
+  }
+}

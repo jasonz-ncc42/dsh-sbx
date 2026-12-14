@@ -1,0 +1,43 @@
+# Docker Sandboxes integration for DeepSeek Harness.
+#
+# The first row keeps ~/.dsh/state/sbx/ssh_config in step with `sbx ls` and
+# records each sandbox's SSH host key where the transport checks it; the
+# remaining rows are the shipped execution-host stack. A Session then offers
+# each sandbox as a Host, and supported tool calls run inside the microVM over
+# the daemon-provided SSH transport (no sshd runs inside the sandbox).
+- insert:
+    - id: sbx-configgen
+      name: dsh-sbx
+      config:
+        # How often the sandbox list is re-read, in milliseconds.
+        refreshMs: 5000
+        # Which sandboxes get their SSH host key recorded: running | all | none.
+        # The transport refuses an unknown host key and no shipped tool call can
+        # confirm one, so without a recorded key every remote call fails with
+        # EXEC_HOST_SSH_HOST_KEY_UNTRUSTED. `running` never starts a sandbox and
+        # is the default shipped here; `all` also boots stopped ones, so the very
+        # first call works without a retry.
+        trust: running
+        # Name allowlist/denylist. An empty include list selects every sandbox
+        # whose workspace and host mount still exist.
+        sandboxes:
+          include: []
+          exclude: []
+    - id: exec-host
+      name: '@deepseek-ai/dsh-exec-host'
+    - id: exec-host-ssh-config
+      name: '@deepseek-ai/dsh-exec-host-ssh-config'
+      config:
+        file: ~/.dsh/state/sbx/ssh_config
+        handlePrefix: sbx-
+        # `ssh` settings apply to every sandbox. With `node` absent, the transport
+        # provisions Node 24 inside the sandbox, which needs network access there:
+        #   sbx policy allow network --sandbox <name> nodejs.org:443 registry.npmjs.org:443
+        # Point `node` at a Node already on the sandbox PATH to skip that download
+        # (required for sandboxes whose network policy stays closed):
+        # ssh:
+        #   node: node
+    - id: tool-exec-host
+      name: '@deepseek-ai/dsh-tool-exec-host'
+    - id: client-ui-exec-host
+      name: '@deepseek-ai/dsh-client-ui-exec-host'

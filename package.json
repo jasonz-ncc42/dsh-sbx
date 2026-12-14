@@ -1,0 +1,63 @@
+{
+  "name": "dsh-sbx",
+  "version": "0.2.0",
+  "description": "Docker Sandboxes as DeepSeek Harness execution hosts: every sbx sandbox becomes a Host, so a Session's bash and file tools run inside a microVM.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "scripts": {
+    "test": "node --check index.js && node tools/assert-package-files.mjs",
+    "prepack": "node tools/assert-package-files.mjs"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "docker",
+    "sandboxes",
+    "sbx",
+    "sandbox",
+    "isolation",
+    "microvm"
+  ],
+  "license": "MIT",
+  "author": "Jason Zhu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jasonz-ncc42/dsh-sbx.git"
+  },
+  "homepage": "https://github.com/jasonz-ncc42/dsh-sbx#readme",
+  "bugs": {
+    "url": "https://github.com/jasonz-ncc42/dsh-sbx/issues"
+  },
+  "engines": {
+    "node": ">=22",
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "engines": {
+      "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+    },
+    "compatibility": {
+      "dshReleases": {
+        "0.3.0-rc.1": "compatible"
+      }
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "icon": "./icon.svg"
+}
