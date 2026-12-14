@@ -187,7 +187,7 @@ dsh-remote 始终是工具层：它的 `rw_*` 工具能进沙箱，但 DSH 自�
 
 ## 沙箱模式：让所有 bash 命令跑在一个沙箱里
 
-这是 **Host** 通路连不上时的替代方案。DSH Desktop 0.3.0-rc.1 的执行主机握手会失败（见「限制」），但 DSH 的 bash 走的是 `ctx.sandbox.confine(argv, policy)` 这个接缝，不跨进程。本 bundle 为它提供了 provider：返回 `sbx exec <name> -- <argv>`。
+这是不想按会话选 Host 时的替代方案。DSH 的 bash 走的是 `ctx.sandbox.confine(argv, policy)` 这个接缝，不跨进程。本 bundle 为它提供了 provider：返回 `sbx exec <name> -- <argv>`。有了「限制」里说的帧 shim，Host 通路在 DSH Desktop 上也能用，而且会把所有支持 host 的工具都送进沙箱——优先用它，这个方案只适合「只要 bash 进沙箱」的场景。
 
 在 profile 补丁里启用，然后 **重启** DSH：
 
@@ -223,7 +223,8 @@ dsh-remote 始终是工具层：它的 `rw_*` 工具能进沙箱，但 DSH 自�
 - SSH 不转发环境变量。要 token 的话，放沙箱文件里，或者用 sbx 的 secret。
 - 远程命令按会话的沙箱策略执行，由 daemon 的 `bwrap` 约束。目标机器没有 `bwrap` 时受限命令会被拒（`SANDBOX_UNAVAILABLE`）。
 - 执行主机是上游的实验特性，升级 DSH 可能变，所以 `engines.dsh` 收在 `>=0.3.0-rc.1 <0.4.0-0`。
-- sbx 不是 DSH 官方支持的对象，反过来也一样。这是集成，不是支持承诺。- **DSH Desktop 0.3.0-rc.1 目前握手过不去。** Desktop 的 Host 跑在 Electron 的 V8（15.2）里，而执行 daemon 固定用官方 Node 24.22.3（V8 13.6）。帧编解码是 `node:v8`，daemon 拒收 Desktop 写出的格式：`Execution host peer sent an undecodable frame: Unable to deserialize cloned data due to invalid or unsupported version.` 这是上游问题，和沙箱无关（[discussion #15441](https://github.com/deepseek-ai/deepseek-harness/discussions/15441)），目前没有任何已发布的 Node 能读 Electron 的格式。Host 本身仍会注册、配置也照常生成，这部分正是本 bundle 负责的。要现在就用执行主机，请走 CLI 而不是 Desktop：新建一个 CLI profile，`dsh plugin --profile <name> add github:jasonz-ncc42/dsh-sbx`，然后 `dsh web --profile <name>`。
+- sbx 不是 DSH 官方支持的对象，反过来也一样。这是集成，不是支持承诺。
+- **Desktop 的帧兼容。** Desktop 的 Host 跑在 Electron 的 V8 里，帧格式是 `node:v8` 的 `0xff10`；执行 daemon 跑官方 Node，只认 `0xff0f`。载荷其余部分兼容，所以本 bundle 会给每个运行中的沙箱装一个 `ssh.node` 小 shim（`nodeShim`，默认开），只改写 host→daemon 帧的版本字节。沙箱的 `PATH` 里要有 Node——新 `shell` 沙箱没有，用预装它的 kit。DSH Desktop 0.3.0-rc.1 上验证过：走 shim 的 `execHosts.capabilities()` 返回 `platform: linux`、工作区路径作为 `cwd`、bwrap 强制。这是针对 [discussion #15441](https://github.com/deepseek-ai/deepseek-harness/discussions/15441) 的绕过；上游修好后设 `nodeShim: false` 并去掉 `ssh.node` 即可。
 - Windows 没试过。
 
 ## 开发

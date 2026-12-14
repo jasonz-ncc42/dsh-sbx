@@ -187,7 +187,7 @@ Note that dsh-remote stays a tool layer: its `rw_*` tools reach the sandbox, but
 
 ## Sandbox mode: run every bash command in one sandbox
 
-This is the fallback for when the **Host** path cannot connect. DSH Desktop 0.3.0-rc.1 fails its execution-host handshake (see Limits), but the bash half of DSH routes through `ctx.sandbox.confine(argv, policy)`, which never crosses a process boundary. This bundle ships a provider for that seam: it returns `sbx exec <name> -- <argv>`.
+This is a fallback for when you do not want a per-session Host. The bash half of DSH routes through `ctx.sandbox.confine(argv, policy)`, which never crosses a process boundary. This bundle ships a provider for that seam: it returns `sbx exec <name> -- <argv>`. With the frame shim described under Limits, the Host path works in DSH Desktop too and routes every host-capable tool into the sandbox — prefer it, and use this only when you want bash alone in the sandbox.
 
 Enable it in your profile patch, then **restart** DSH:
 
@@ -223,7 +223,8 @@ The swap can be applied by editing the profile patch while DSH runs: the provide
 - SSH does not forward environment variables. A token has to live in the sandbox filesystem or in an sbx secret.
 - Remote commands run under the Session's sandbox policy and are confined by the daemon's `bwrap`. A target without `bwrap` refuses confined commands with `SANDBOX_UNAVAILABLE`.
 - Execution hosts are experimental upstream, so `engines.dsh` is pinned to `>=0.3.0-rc.1 <0.4.0-0`.
-- sbx is not officially supported by DSH, and DSH is not officially supported by Docker Sandboxes. This is an integration, not a support contract.- **DSH Desktop 0.3.0-rc.1 cannot complete the handshake.** The Desktop Host runs under Electron's V8 (15.2) and the execution daemon is pinned to stock Node 24.22.3 (V8 13.6). The frame codec is `node:v8`, so the daemon rejects what the Desktop writes: `Execution host peer sent an undecodable frame: Unable to deserialize cloned data due to invalid or unsupported version.` This is upstream and not specific to sandboxes ([discussion #15441](https://github.com/deepseek-ai/deepseek-harness/discussions/15441)); no released Node line reads Electron's format. The Host still registers and the config is still written, which is what this bundle contributes. To use execution hosts today, run DSH from the CLI instead of the Desktop app: create a CLI profile, `dsh plugin --profile <name> add github:jasonz-ncc42/dsh-sbx`, then `dsh web --profile <name>`.
+- sbx is not officially supported by DSH, and DSH is not officially supported by Docker Sandboxes. This is an integration, not a support contract.
+- **Desktop frame compatibility.** The Desktop Host runs under Electron's V8, which writes `node:v8` frame format `0xff10`; the execution daemon runs stock Node, which reads only `0xff0f`. The payloads are otherwise compatible, so this bundle installs a small `ssh.node` shim into each running sandbox (`nodeShim`, default on) that rewrites the version byte of host-to-daemon frames. The sandbox must have Node on its `PATH` — a fresh `shell` sandbox does not, so use a kit that preinstalls it. Verified on DSH Desktop 0.3.0-rc.1: `execHosts.capabilities()` over the shim returned `platform: linux`, the workspace path as `cwd`, and bwrap enforcement. This is a workaround for [discussion #15441](https://github.com/deepseek-ai/deepseek-harness/discussions/15441); set `nodeShim: false` and drop `ssh.node` once upstream fixes the protocol.
 - Windows is untested.
 
 ## Development
