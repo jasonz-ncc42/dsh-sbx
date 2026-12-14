@@ -13,6 +13,7 @@ const REQUIRED = [
   'icon.svg',
   'locale/en.json',
   'locale/zh.json',
+  'tools/preflight.mjs',
 ]
 
 const manifest = JSON.parse(readFileSync('package.json', 'utf8'))

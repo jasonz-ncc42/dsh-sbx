@@ -185,6 +185,8 @@ node tools/assert-package-files.mjs   # 断言发布包内容
 npm test                              # 上面两步
 ```
 
+不想开会话就想确认这台机器能不能用，跑 `npm run doctor`：检查 `sbx` 登录、生成的配置、记录的 host key，再用 transport 那套 ssh 选项实连一次，最后告诉你沙箱里有没有下发过 daemon。包内也带了同一个脚本：`node "$DSH_HOME/profiles/<profile>/node_modules/dsh-sbx/tools/preflight.mjs"`。
+
 插件不 import 任何 DSH 包，只调 `sbx` 和 `ssh`，写 harness home 下的文件。
 
 发版：改 `package.json` 的 `version`，提交，打 tag 推送。

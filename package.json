@@ -12,11 +12,13 @@
     "index.js",
     "cordis.patch.yml",
     "locale/*.json",
-    "icon.svg"
+    "icon.svg",
+    "tools"
   ],
   "scripts": {
     "test": "node --check index.js && node tools/assert-package-files.mjs",
-    "prepack": "node tools/assert-package-files.mjs"
+    "prepack": "node tools/assert-package-files.mjs",
+    "doctor": "node tools/preflight.mjs"
   },
   "keywords": [
     "deepseek-harness",

@@ -185,6 +185,8 @@ node tools/assert-package-files.mjs   # asserts the published tarball contents
 npm test                              # both
 ```
 
+To check a machine without opening a Session, run `npm run doctor`. It verifies the `sbx` login, the generated config, the recorded host key and a real ssh connection built from the transport's own options, then reports whether a daemon has reached the sandbox yet. The same script ships in the package: `node "$DSH_HOME/profiles/<profile>/node_modules/dsh-sbx/tools/preflight.mjs"`.
+
 The plugin imports no DSH package. It shells out to `sbx` and `ssh`, and writes files under the harness home.
 
 Releasing: bump `version` in `package.json`, commit, tag, push.
