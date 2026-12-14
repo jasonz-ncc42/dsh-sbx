@@ -49,8 +49,6 @@ const HARNESS_HOME = process.env.DSH_HOME ?? join(homedir(), '.dsh')
 const STATE_DIR = join(HARNESS_HOME, 'state', 'sbx')
 const CONFIG_FILE = join(STATE_DIR, 'ssh_config')
 const TRUSTED_FILE = join(STATE_DIR, 'trusted.json')
-/** Machines this bundle created in the optional dsh-remote plugin. */
-const REMOTE_STATE_FILE = join(STATE_DIR, 'dsh-remote.json')
 /** The file `@deepseek-ai/dsh-exec-host-ssh` reads before a destination's own known-hosts files. */
 const KNOWN_HOSTS_FILE = join(HARNESS_HOME, 'state', 'exec-host-ssh', 'known_hosts')
 
@@ -94,7 +92,6 @@ function settings(config) {
     trust: trusted === 'all' || trusted === 'none' ? trusted : 'running',
     include: names(sandboxes.include),
     exclude: names(sandboxes.exclude),
-    dshRemote: value.dshRemote === true,
     nodeShim: value.nodeShim !== false,
   }
 }
@@ -304,130 +301,6 @@ function recordHostKeys(ctx, sbx, rows, config) {
   }
 }
 
-/** Machines this bundle created in dsh-remote, keyed by sandbox name. */
-function readRemoteState() {
-  try {
-    const parsed = JSON.parse(readFileSync(REMOTE_STATE_FILE, 'utf8'))
-    return parsed !== null && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-/** Remember which sandbox a dsh-remote machine was created for. */
-function writeRemoteState(next) {
-  mkdirSync(STATE_DIR, { recursive: true })
-  writeFileSync(REMOTE_STATE_FILE, `${JSON.stringify(next, null, 2)}\n`)
-}
-
-/**
- * Whether the system OpenSSH client resolves this alias to a Docker Sandboxes
- * proxy. dsh-remote's system-ssh backend dials the alias by name, and its
- * config parser reads `Host` blocks but not `Match` blocks, so only a concrete
- * block in ~/.ssh/config (directly or through `Include`) makes it reachable.
- * @param alias - SSH destination, such as `dsh-probe.sbx`.
- */
-function aliasVisibleToSsh(alias) {
-  try {
-    const out = execFileSync('ssh', ['-G', alias], {
-      encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    return /^proxycommand\s+.*\bsbx\b/im.test(out)
-  } catch {
-    return false
-  }
-}
-
-const remoteSync = { busy: false, warned: new Set() }
-
-/**
- * Register each exposed sandbox as a machine in the optional dsh-remote plugin
- * when its API is present and `ssh` resolves the alias. dsh-remote then drives
- * the sandbox over its own system-ssh backend: no execution-host daemon and no
- * node:v8 frames, so it works in the Desktop application too. Machines are
- * removed with their sandbox; a machine the user deleted is not put back.
- * @param ctx - owns logging and the plugin lifetime.
- * @param rows - usable sandbox rows.
- * @param config - plugin settings.
- */
-function syncRemoteMachines(ctx, rows, config) {
-  if (config.dshRemote !== true) return
-  let api
-  try {
-    api = ctx.get?.('dshRemote')
-  } catch {
-    api = undefined
-  }
-  if (api === undefined || api.apiVersion !== 1 || remoteSync.busy) return
-  remoteSync.busy = true
-  const run = async () => {
-    try {
-      const state = readRemoteState()
-      let changed = false
-      const listed = await api.listMachines()
-      const present = new Set((listed?.machines ?? []).map(machine => machine.id))
-      for (const [name, entry] of Object.entries(state)) {
-        const id = entry?.id
-        if (rows.some(row => row.name === name)) {
-          if (id !== undefined && !present.has(id) && entry.declined !== true) {
-            // The user removed it from dsh-remote; do not add it back.
-            state[name] = { ...entry, declined: true }
-            changed = true
-          }
-          continue
-        }
-        if (id !== undefined && present.has(id)) {
-          try {
-            await api.removeMachine(id)
-          } catch {
-            // A machine that is already gone needs no removal.
-          }
-        }
-        delete state[name]
-        changed = true
-      }
-      for (const row of rows) {
-        if (state[row.name] !== undefined) continue
-        const alias = `${row.name}.sbx`
-        if (!aliasVisibleToSsh(alias)) {
-          if (!remoteSync.warned.has(row.name)) {
-            remoteSync.warned.add(row.name)
-            ctx.logger?.warn?.(
-              'dsh-sbx: dsh-remote cannot reach %s because ssh does not resolve it. Add "Include %s" to ~/.ssh/config to let dsh-remote use the sandbox too.',
-              alias, CONFIG_FILE,
-            )
-          }
-          continue
-        }
-        const id = `sbx-${row.name}`
-        try {
-          await api.upsertMachine({
-            id,
-            name: `Docker Sandbox ${row.name}`,
-            host: alias,
-            useSshConfig: true,
-            backend: 'openssh',
-          })
-          state[row.name] = { id }
-          changed = true
-          ctx.logger?.info?.('dsh-sbx: registered %s as dsh-remote machine %s', alias, id)
-        } catch (error) {
-          if (!remoteSync.warned.has(row.name)) {
-            remoteSync.warned.add(row.name)
-            ctx.logger?.warn?.('dsh-sbx: cannot register %s in dsh-remote: %s', alias, error?.message ?? error)
-          }
-        }
-      }
-      if (changed) writeRemoteState(state)
-    } catch (error) {
-      ctx.logger?.warn?.('dsh-sbx: dsh-remote sync failed: %s', error?.message ?? error)
-    } finally {
-      remoteSync.busy = false
-    }
-  }
-  void run()
-}
-
 /**
  * The daemon protocol encodes frames with node:v8. The Desktop Host runs under
  * Electron's V8, which writes format 0xff10; the daemon runs stock Node, which
@@ -595,7 +468,6 @@ function refresh(ctx, sbx, config) {
     ctx.logger?.info?.('dsh-sbx: exposed %d Docker Sandbox host(s) to Sessions', exposed.length)
   }
   recordHostKeys(ctx, sbx, exposed, config)
-  syncRemoteMachines(ctx, exposed, config)
   installNodeShims(ctx, exposed, config)
 }
 

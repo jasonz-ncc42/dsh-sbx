@@ -115,14 +115,6 @@ function main() {
 
   for (const row of wanted) {
     const alias = `${row.name}.sbx`
-    const resolved = run('ssh', ['-G', alias])
-    const proxied = resolved.code === 0 && /^proxycommand\s+.*\bsbx\b/im.test(resolved.stdout)
-    if (proxied) ok('dsh-remote', `ssh resolves ${alias} to the sbx proxy`)
-    else warn('dsh-remote', `ssh does not resolve ${alias}. To let the dsh-remote plugin reach it too, add "Include ${CONFIG}" to ~/.ssh/config.`)
-  }
-
-  for (const row of wanted) {
-    const alias = `${row.name}.sbx`
     const found = existsSync(KNOWN_HOSTS) ? run('ssh-keygen', ['-F', alias, '-f', KNOWN_HOSTS]) : { code: 1, stdout: '' }
     if (found.code === 0 && found.stdout.trim() !== '') ok('host key', `${alias} recorded in ${KNOWN_HOSTS}`)
     else warn('host key', `${alias} not recorded yet. The bundle records it once the sandbox runs with trust: running, or on its next refresh.`)

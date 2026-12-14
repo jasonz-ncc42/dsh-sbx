@@ -171,7 +171,6 @@ Override the `sbx-configgen` row in your profile's `cordis.patch.yml`. A patch r
 | `sandboxes.include` | `[]` | Allowlist. Empty means every sandbox whose workspace still exists |
 | `sandboxes.exclude` | `[]` | Denylist |
 | `nodeShim` | `true` | Install the frame shim into running sandboxes |
-| `dshRemote` | `false` | Register sandboxes in the optional dsh-remote plugin |
 
 `trust: running` has one rough edge. Pick a stopped sandbox and the first tool call fails while the connection starts the sandbox. The next refresh (about 5 seconds) records the key and installs the shim, and the retry goes through. Set `all` to avoid that failure, at the cost of DSH booting sandboxes at startup.
 
@@ -240,24 +239,6 @@ Verified in DSH Desktop 0.3.0-rc.1 with a workspace-mounted sandbox (`dsh-ws`, N
 Only bash goes through the sandbox in this mode. `read`, `write`, `edit`, `glob`, `grep`, terminals and other subprocess tools stay on the host, so with `danger-full-access` those tools can still change host files outside the mounted workspace. Keep the session at `workspace-write` for those tools until file tools also route into the sandbox.
 
 The swap can be applied by editing the profile patch while DSH runs: the provider waits for the old sandbox provider to release the seam, and the bash tool recovers without a restart. A restart also works.
-
-## With dsh-remote (optional, off by default)
-
-This is a fallback, not the main path: dsh-remote is a tool layer (`rw_*`), while this bundle's purpose is to let DSH's own tools reach the sandbox.
-
-If the [dsh-remote](https://www.npmjs.com/package/dsh-remote) plugin is installed, set `dshRemote: true` on the `sbx-configgen` row and this bundle registers each sandbox as one of its machines. dsh-remote then drives the sandbox over SSH with its own system-ssh backend, so `rw_exec`, `rw_edit`, `rw_list_dir` and the rest work in the sandbox without the execution-host daemon or the frame shim.
-
-For that, `ssh` must resolve `<name>.sbx`. Add one line to `~/.ssh/config`:
-
-```
-Include ~/.dsh/state/sbx/ssh_config
-```
-
-`sbx setup ssh` does not help here: it writes a `Match originalhost` block, and dsh-remote's config parser treats `Match` as an unknown section. It resolves concrete `Host` blocks, which this bundle already generates.
-
-Once the alias resolves, the next refresh registers a machine named `Docker Sandbox <name>` (id `sbx-<name>`). Removing the sandbox removes its machine; a machine you delete in dsh-remote is not added again. Turn the integration off with `dshRemote: false` on the `sbx-configgen` row.
-
-Note that dsh-remote stays a tool layer: its `rw_*` tools reach the sandbox, but DSH's own `bash`, `read` and `write` still run on the host unless you also select a sandbox Host (above) or enable sandbox mode.
 
 ## Limits
 

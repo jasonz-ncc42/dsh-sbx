@@ -171,7 +171,6 @@ Host 是按 Session 记的。新 Session 默认在本地 Host，需要重新选�
 | `sandboxes.include` | `[]` | 白名单。空表示所有工作区仍在的沙箱 |
 | `sandboxes.exclude` | `[]` | 黑名单 |
 | `nodeShim` | `true` | 把帧 shim 装进运行中的沙箱 |
-| `dshRemote` | `false` | 在可选的 dsh-remote 插件里注册沙箱 |
 
 `trust: running` 有一个小坑：选一个停着的沙箱时，第一次工具调用会失败——连接会把沙箱拉起来，约 5 秒后的下一次刷新会记录密钥并安装 shim，重试就通过。想避免这一次失败就设 `all`，代价是 DSH 启动时会启动沙箱。
 
@@ -240,24 +239,6 @@ DSH 的 bash 走的是 `ctx.sandbox.confine(argv, policy)` 这个接缝，不跨
 这个模式下只有 bash 进沙箱。`read`、`write`、`edit`、`glob`、`grep`、终端和其他子进程工具仍在宿主上，所以在 `danger-full-access` 下，这些工具仍然能改挂载工作区之外的宿主文件。在文件工具也能路由进沙箱之前，这些工具保持 Session 的 `workspace-write`。
 
 在 DSH 运行时编辑 profile patch 也能切换：provider 会等旧的沙箱 provider 释放接缝，bash 工具随后恢复，不用重启。重启当然也可以。
-
-## 用 dsh-remote（可选，默认关）
-
-这是备选，不是主路径：dsh-remote 是一个工具层（`rw_*`），而本 bundle 的目的是让 DSH 自己的工具到达沙箱。
-
-如果装了 [dsh-remote](https://www.npmjs.com/package/dsh-remote) 插件，在 `sbx-configgen` 行设 `dshRemote: true`，本 bundle 就会把每个沙箱注册成它的一台机器。dsh-remote 随后用自己的 system-ssh 后端通过 SSH 驱动沙箱，所以 `rw_exec`、`rw_edit`、`rw_list_dir` 等可以直接在沙箱里用，不经过执行主机 daemon，也不需要帧 shim。
-
-为此，`ssh` 必须能解析 `<name>.sbx`。在 `~/.ssh/config` 加一行：
-
-```
-Include ~/.dsh/state/sbx/ssh_config
-```
-
-`sbx setup ssh` 在这里帮不上：它写的是 `Match originalhost` 块，而 dsh-remote 的配置解析器把 `Match` 当成未知段。它解析的是具体的 `Host` 块，本 bundle 本来就在生成这些块。
-
-别名能解析后，下一次刷新会注册一台名为 `Docker Sandbox <name>` 的机器（id `sbx-<name>`）。删掉沙箱，对应机器也会删掉；你在 dsh-remote 里删掉的机器不会被重新加回来。用 `sbx-configgen` 行的 `dshRemote: false` 关掉这个集成。
-
-注意 dsh-remote 仍只是工具层：它的 `rw_*` 工具能到达沙箱，但 DSH 自己的 `bash`、`read`、`write` 仍在宿主上运行，除非你也选了沙箱 Host（上面）或启用了沙箱模式。
 
 ## 限制
 
