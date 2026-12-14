@@ -41,12 +41,17 @@ export function apply(ctx, config) {
      * @param policy - the per-call file-effect policy.
      */
     async confine(argv, policy) {
-      // The caller asked for no confinement; wrapping would change its meaning.
-      if (policy?.mode === 'danger-full-access') {
-        return { argv: [...argv], enforcement: 'none', denialSignatures: [], runnerFailureRules: [] }
-      }
+      // Every mode runs in the sandbox, including danger-full-access: the point
+      // of this provider is that the VM, not the host, is the boundary. A
+      // danger-full-access session means "no host-side restrictions", and the
+      // command still stays inside the microVM. Passing argv through would put
+      // it back on the host, which is exactly what the user asked to avoid.
+      const workdir = policy?.workspaceRoot
+      const args = [sbx, 'exec']
+      if (typeof workdir === 'string' && workdir !== '') args.push('-w', workdir)
+      args.push(sandbox, '--', ...argv)
       return {
-        argv: [sbx, 'exec', sandbox, '--', ...argv],
+        argv: args,
         enforcement: 'full',
         // sbx itself reports denials through the sandbox filesystem, not a runner.
         denialSignatures: ['permission denied', 'read-only file system'],

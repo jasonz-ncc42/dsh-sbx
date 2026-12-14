@@ -203,7 +203,7 @@ Enable it in your profile patch, then **restart** DSH:
 
 What changes:
 
-- Confined bash calls run in that sandbox instead of this machine (`danger-full-access` is left alone).
+- Every bash call runs in that sandbox instead of this machine, including `danger-full-access` sessions: full permission inside the VM, nothing on the host. The sandbox's working directory is set to the Session's `workspaceRoot` when it is reported.
 - File tools (`read`, `write`, `edit`, `glob`, `grep`) still run on the host. Your workspace must be mounted at the same absolute path in the sandbox, or the two sides edit different files.
 - The sandbox needs the toolchain the commands use. A fresh `shell` sandbox has no Node.
 - It applies to the whole profile: no per-session Host selection.

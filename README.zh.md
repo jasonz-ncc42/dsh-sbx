@@ -203,7 +203,7 @@ dsh-remote 始终是工具层：它的 `rw_*` 工具能进沙箱，但 DSH 自�
 
 会发生什么：
 
-- 受限的 bash 调用改为在那个沙箱里执行（`danger-full-access` 不受影响）。
+- 所有 bash 调用都在那个沙箱里执行，包括 `danger-full-access` 会话：权限全开也是在 VM 里，不落宿主。会话报告的 `workspaceRoot` 会作为沙箱的工作目录。
 - 文件工具（`read`、`write`、`edit`、`glob`、`grep`）仍在宿主执行。工作区必须在沙箱里以**相同的绝对路径**挂载，否则两边看到的不是同一批文件。
 - 沙箱里要有命令需要的工具链。新建的 `shell` 沙箱没有 Node。
 - 对整个 profile 生效，不再是按会话选 Host。

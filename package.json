@@ -1,6 +1,6 @@
 {
   "name": "dsh-sbx",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Docker Sandboxes as DeepSeek Harness execution hosts: every sbx sandbox becomes a Host, so a Session's bash and file tools run inside a microVM.",
   "type": "module",
   "main": "index.js",
