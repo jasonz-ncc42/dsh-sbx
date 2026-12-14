@@ -35,10 +35,13 @@
         #   sbx policy allow network --sandbox <name> nodejs.org:443 registry.npmjs.org:443
         # The archive is about 50 MB, so the 12 s product default fails on any slow
         # link; 120 s covers roughly 2 MB/s on the destination or on this host.
-        # Point `node` at a Node already on the sandbox PATH to skip the download
-        # entirely. It must be the same major release as the DSH runtime: the daemon
-        # speaks node:v8 frames, and a different V8 rejects them.
+        # `node` points at the frame shim this bundle installs into every sandbox
+        # (`nodeShim`, on by default). The shim rewrites the Electron host's v8
+        # frame version for the stock-Node daemon, which is what lets DSH Desktop
+        # complete the execution-host handshake. The sandbox needs Node on its
+        # PATH; a kit can preinstall it.
         ssh:
+          node: /home/agent/.local/bin/dsh-sbx-node
           bootstrap:
             node:
               downloadTimeoutMs: 120000

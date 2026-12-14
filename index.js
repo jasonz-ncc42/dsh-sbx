@@ -19,7 +19,7 @@
  * No DSH package imports: this plugin only shells out to `sbx` and `ssh`, and
  * writes files under the Harness home.
  */
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
@@ -53,6 +53,12 @@ const TRUSTED_FILE = join(STATE_DIR, 'trusted.json')
 const REMOTE_STATE_FILE = join(STATE_DIR, 'dsh-remote.json')
 /** The file `@deepseek-ai/dsh-exec-host-ssh` reads before a destination's own known-hosts files. */
 const KNOWN_HOSTS_FILE = join(HARNESS_HOME, 'state', 'exec-host-ssh', 'known_hosts')
+
+/** Where the v8 frame shim lives inside every sandbox (the `agent` user's home). */
+const SHIM_DIR = '/home/agent/.local/bin'
+const SHIM_PATH = '/home/agent/.local/bin/dsh-sbx-node'
+const SHIM_FILTER_PATH = '/home/agent/.local/bin/dsh-sbx-filter.mjs'
+const SHIM_STATE_FILE = join(STATE_DIR, 'node-shim.json')
 
 /** Capture bookkeeping shared by every refresh of one plugin instance. */
 const captures = { inFlight: new Set(), attempts: new Map(), reported: new Set() }
@@ -89,6 +95,7 @@ function settings(config) {
     include: names(sandboxes.include),
     exclude: names(sandboxes.exclude),
     dshRemote: value.dshRemote === true,
+    nodeShim: value.nodeShim !== false,
   }
 }
 
@@ -419,6 +426,139 @@ function syncRemoteMachines(ctx, rows, config) {
     }
   }
   void run()
+}
+
+/**
+ * The daemon protocol encodes frames with node:v8. The Desktop Host runs under
+ * Electron's V8, which writes format 0xff10; the daemon runs stock Node, which
+ * reads only 0xff0f. The rest of the payload is compatible, so the shim below
+ * rewrites byte 1 of each host-to-daemon frame and reports nothing else.
+ */
+const SHIM_FILTER = [
+  '// Rewrites the Electron host frame version (0xff10) to the stock Node one (0xff0f).',
+  "import { spawn } from 'node:child_process'",
+  'const [real, ...args] = process.argv.slice(2)',
+  "const child = spawn(real, args, { stdio: ['pipe', 'inherit', 'inherit'] })",
+  'let pending = Buffer.alloc(0)',
+  "process.stdin.on('data', (chunk) => {",
+  '  pending = Buffer.concat([pending, chunk])',
+  '  while (pending.length >= 4) {',
+  '    const size = pending.readUInt32BE(0)',
+  '    if (pending.length < 4 + size) break',
+  '    const payload = pending.subarray(4, 4 + size)',
+  "    if (payload.length > 1 && payload[0] === 0xff && payload[1] === 0x10) payload[1] = 0x0f",
+  '    child.stdin.write(pending.subarray(0, 4 + size))',
+  '    pending = pending.subarray(4 + size)',
+  '  }',
+  '})',
+  "process.stdin.on('end', () => { if (pending.length > 0) child.stdin.write(pending); child.stdin.end() })",
+  "child.on('exit', (code) => process.exit(code ?? 0))",
+].join('\n') + '\n'
+
+/** The `ssh.node` shim that filters only a daemon launch and passes everything else through. */
+function shimNodeSource(realNode) {
+  const quoted = `'${String(realNode).replaceAll("'", "'\\''")}'`
+  return [
+    '#!/bin/sh',
+    '# Node shim for the exec-host daemon. Fixes the host frame version when the',
+    '# daemon is launched (serve --stdio); every other invocation is plain node.',
+    `REAL=${quoted}`,
+    'case " $* " in',
+    `  *" serve --stdio "*) exec "$REAL" '${SHIM_FILTER_PATH}' "$REAL" "$@" ;;`,
+    `  *" serve --stdio") exec "$REAL" '${SHIM_FILTER_PATH}' "$REAL" "$@" ;;`,
+    '  *) exec "$REAL" "$@" ;;',
+    'esac',
+    '',
+  ].join('\n')
+}
+
+/** Run one command over the generated SSH configuration and capture its output. */
+function sshRun(alias, command, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('ssh', [
+      '-F', CONFIG_FILE, '-T',
+      '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+      '-o', `UserKnownHostsFile=${KNOWN_HOSTS_FILE} /dev/null`,
+      '-o', 'ConnectTimeout=20',
+      '--', alias, command,
+    ], { stdio: ['pipe', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => { stdout += chunk })
+    child.stderr.on('data', (chunk) => { stderr += chunk })
+    const timer = setTimeout(() => child.kill(), options.timeoutMs ?? 30000)
+    child.on('error', (error) => { clearTimeout(timer); reject(error) })
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }) })
+    child.stdin.end(options.input ?? '')
+  })
+}
+
+/** Remember which sandbox instance carries the shim. */
+function readShimState() {
+  try {
+    const parsed = JSON.parse(readFileSync(SHIM_STATE_FILE, 'utf8'))
+    return parsed !== null && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeShimState(next) {
+  mkdirSync(STATE_DIR, { recursive: true })
+  writeFileSync(SHIM_STATE_FILE, `${JSON.stringify(next, null, 2)}\n`)
+}
+
+/**
+ * Install the frame shim into one sandbox: the filter, the `ssh.node` wrapper and
+ * the executable bit. The real node is resolved inside the sandbox, so the shim
+ * works wherever the image put it. A sandbox without Node cannot host the daemon
+ * anyway; say so once rather than writing a shim that cannot run.
+ */
+async function installNodeShim(alias) {
+  const found = await sshRun(alias, 'command -v node 2>/dev/null || true')
+  const realNode = found.stdout.split('\n').map(line => line.trim()).find(line => line.startsWith('/'))
+  if (realNode === undefined) throw new Error('no node on PATH inside the sandbox')
+  const write = async (path, content) => {
+    const result = await sshRun(alias, `mkdir -p '${SHIM_DIR}' && cat > '${path}'`, { input: content })
+    if (result.code !== 0) throw new Error(result.stderr.trim() || `ssh exited ${result.code}`)
+  }
+  await write(SHIM_FILTER_PATH, SHIM_FILTER)
+  await write(SHIM_PATH, shimNodeSource(realNode))
+  const chmod = await sshRun(alias, `chmod +x '${SHIM_PATH}'`)
+  if (chmod.code !== 0) throw new Error(chmod.stderr.trim() || `ssh exited ${chmod.code}`)
+}
+
+const shimInstalls = { inFlight: new Set(), attempts: new Map() }
+
+/**
+ * Put the frame shim into every running sandbox. Connections start a stopped
+ * sandbox, so the trust policy gates this exactly like host-key capture: with
+ * `running` a sandbox gets the shim on the refresh after it starts.
+ */
+function installNodeShims(ctx, rows, config) {
+  if (!config.nodeShim || config.trust === 'none') return
+  const state = readShimState()
+  for (const row of rows) {
+    if (config.trust === 'running' && row.status !== 'running') continue
+    if (state[row.name] === row.created_at) continue
+    if (shimInstalls.inFlight.has(row.name)) continue
+    const attempt = shimInstalls.attempts.get(row.name)
+    if (attempt !== undefined && attempt.createdAt === row.created_at && Date.now() - attempt.at < RETRY_AFTER_MS) continue
+    shimInstalls.inFlight.add(row.name)
+    shimInstalls.attempts.set(row.name, { createdAt: row.created_at, at: Date.now() })
+    const alias = `${row.name}.sbx`
+    installNodeShim(alias)
+      .then(() => {
+        const next = readShimState()
+        next[row.name] = row.created_at
+        writeShimState(next)
+        ctx.logger?.info?.('dsh-sbx: installed the frame shim into %s', alias)
+      })
+      .catch((error) => {
+        ctx.logger?.warn?.('dsh-sbx: cannot install the frame shim into %s: %s', alias, error?.message ?? error)
+      })
+      .finally(() => shimInstalls.inFlight.delete(row.name))
+  }
 }
 
 /**
