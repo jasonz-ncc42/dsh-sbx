@@ -596,6 +596,7 @@ function refresh(ctx, sbx, config) {
   }
   recordHostKeys(ctx, sbx, exposed, config)
   syncRemoteMachines(ctx, exposed, config)
+  installNodeShims(ctx, exposed, config)
 }
 
 /**
