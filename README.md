@@ -1,8 +1,8 @@
 <div align="center">
   <img src="./icon.svg" width="64" alt="dsh-sbx icon" />
   <h1>dsh-sbx</h1>
-  <p><b>Use Docker Sandboxes as execution hosts in DeepSeek Harness.</b><br/>
-  Commands and file reads run in the sandbox. The window still shows your local project.</p>
+  <p><b>Run the DeepSeek Harness agent inside Docker Sandboxes.</b><br/>
+  Select a sandbox as the Session's Host and the agent's commands and file tools run in its microVM.</p>
 
   <p>
     <a href="https://github.com/jasonz-ncc42/dsh-sbx/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/jasonz-ncc42/dsh-sbx/actions/workflows/ci.yml/badge.svg" /></a>
@@ -18,11 +18,15 @@
 
   <p>
     <a href="#what-it-does">What it does</a> ·
-    <a href="#why-the-stock-stack-cant-see-sbx">Why sbx is invisible</a> ·
+    <a href="#why-the-stock-stack-misses-sbx">Why the stock stack misses sbx</a> ·
     <a href="#how-it-compares">How it compares</a> ·
+    <a href="#how-it-works">How it works</a> ·
+    <a href="#requirements">Requirements</a> ·
     <a href="#install">Install</a> ·
+    <a href="#quick-start">Quick start</a> ·
     <a href="#configuration">Configuration</a> ·
-    <a href="#host-keys">Host keys</a> ·
+    <a href="#host-keys-and-the-frame-shim">Host keys and the frame shim</a> ·
+    <a href="#sandbox-mode-bash-only">Sandbox mode</a> ·
     <a href="#limits">Limits</a>
   </p>
 </div>
@@ -32,41 +36,49 @@ dsh plugin --profile desktop add github:jasonz-ncc42/dsh-sbx
 ```
 
 ```
-New Session → Host: sbx-dsh-probe.sbx → /home/agent/workspace
-  bash  → in the sandbox (microVM, its own kernel)
-  read  → the sandbox filesystem
-  diff  → your local changes
+New Session → Host: sbx-<name>.sbx → the mounted workspace path
+  bash   → in the sandbox: microVM, its own kernel
+  read   → the sandbox filesystem
+  write  → the same files your local project sees
 ```
 
 ## What it does
 
-An agent wants to run `npm test`, `make`, or some scaffold script. You have not read that code yet, and by default it runs on your machine: your kernel, your Docker daemon, your home directory.
+An agent wants to run `npm test`, `make`, or a scaffold script. Those are commands you have not read, and without a sandbox Host they run on your machine: your kernel, your Docker daemon, your home directory.
 
-DSH can confine `bash` on the host with bwrap or landlock, but that is a process sandbox. It shares the host kernel and the host filesystem. A command can touch fewer things. It still does not get a machine of its own.
+DSH can confine `bash` on the host with bwrap or landlock, but that is a process sandbox. It shares the host kernel and the host filesystem. Docker Sandboxes is a microVM: its own kernel, its own Docker Engine, egress denied by default and allowed per hostname. The workspace is mounted at the same absolute path as on the host, so the file tools and your local project see the same files.
 
-Docker Sandboxes is a microVM. Own kernel, own Docker Engine, all egress denied by default and allowed per hostname. The workspace is mounted at the same absolute path as on the host, so `read` and `write` see the same files.
+dsh-sbx connects the two through DSH's native execution-host mechanism. Pick a sandbox as the Session's **Host** and the tool calls with an execution-host route go to the sandbox:
 
-The two fit together. They just don't know each other.
+| In the sandbox | On the host |
+|---|---|
+| `bash`, `read`, `write`, `edit`, `apply_patch`, `glob`, `grep` | the DSH agent loop, model requests, session store, UI, plugin code, web tools and every other tool without an execution-host route |
 
-## Why the stock stack can't see sbx
+The host runs DSH itself. It does not run the agent's commands or file operations. A tool without an execution-host route does not run on a remote Host at all: the call fails with "runs only on the local host", and that part of the work needs a Session on the local Host.
 
-DSH 0.3.0-rc.1 already ships the execution-host stack: registry, SSH transport, tool routing, and the **Host** option in New Session. Enable it on a machine full of sandboxes and the Host list stays empty. Two reasons, both in the source.
+The Session's sandbox policy still applies inside the sandbox: the daemon confines commands with `bwrap` according to the Session's permission preset. Pick `danger-full-access` and the agent has full permission inside the VM; the microVM remains the boundary.
 
-The discovery reads a config file and only accepts concrete `Host` aliases. A wildcard is skipped. `sbx setup ssh` writes exactly one wildcard:
+## Why the stock stack misses sbx
 
-```
-Host *.sbx
-```
+DSH 0.3.0-rc.1 already ships the execution-host stack: registry, SSH transport, tool routing, and the **Host** option in New Session. On a machine full of sandboxes the Host list stays empty, and once it is filled the DSH Desktop handshake fails. Three reasons, all in the source:
 
-The second reason is worse. `dsh-exec-host-ssh` checks host keys strictly. An unrecorded key is accepted only if you pinned its fingerprint in `ssh.hostKeys`, or if the run that opens the connection passes a `confirm` callback. Nothing in `tool-bash`, `tool-fs`, `fs-exec-host` or `tool-exec-host` passes one. So the first remote call always ends with:
+1. Discovery reads an OpenSSH config and only accepts concrete `Host` aliases; wildcards are skipped. `sbx setup ssh` writes exactly one wildcard:
 
-```
-EXEC_HOST_SSH_HOST_KEY_UNTRUSTED
-```
+   ```
+   Host *.sbx
+   ```
 
-The error prints fingerprints for you to pin by hand. That works until the sandbox is re-created, which brings a new key.
+2. The transport checks host keys strictly. An unrecorded key is accepted only if its fingerprint is pinned in `ssh.hostKeys` or the opening call passes a `confirm` callback. No shipped tool passes one, so the first remote call ends with:
 
-This plugin fills those two holes. Sandbox discovery goes through `sbx ls`; the connection and the tool routing are the shipped components. This bundle writes the config file and records the keys.
+   ```
+   EXEC_HOST_SSH_HOST_KEY_UNTRUSTED
+   ```
+
+   Pinning the printed fingerprint works until the sandbox is re-created, which brings a new key.
+
+3. DSH Desktop's Host runs under Electron's V8, which writes `node:v8` frame format `0xff10`; the execution daemon runs stock Node, which reads only `0xff0f`. The daemon rejects the handshake: `invalid or unsupported version`. This is upstream and not specific to sandboxes ([discussion #15441](https://github.com/deepseek-ai/deepseek-harness/discussions/15441)). A CLI Host runs stock Node and is not affected.
+
+This bundle fills all three: `sbx ls` for discovery, the same unauthenticated probe `sbx setup ssh` uses for host keys, and a small per-sandbox Node shim for the Desktop frames. The connection, the protocol, tool routing and the Host row are the shipped components.
 
 ## How it compares
 
@@ -74,36 +86,51 @@ This plugin fills those two holes. Sandbox discovery goes through `sbx ls`; the 
 |---|---|---|---|---|---|
 | Plain DSH | host | host | yours | open | full |
 | DSH built-in sandbox | confined process on the host | host | yours | open | full |
-| **dsh-sbx** | microVM | sandbox | the sandbox's | `sbx` allowlist | full, local files still shown |
-| DSH inside a sandbox (kit) | microVM | sandbox | the sandbox's | `sbx` allowlist | command line only |
+| DSH installed inside an sbx kit | sandbox | sandbox | the sandbox's | `sbx` allowlist | a separate DSH instance |
+| **dsh-sbx**, sandbox Host | microVM | sandbox | the sandbox's | `sbx` allowlist | full, local project files through the mount |
 
-The last row is a different approach: put the whole DSH, model requests included, inside the sandbox. It suits one-shot CI jobs, at the cost of the window. Today model requests still leave from the host process, so no API key enters the sandbox.
+The third row is a different approach: put the whole DSH, model requests included, inside the sandbox. It suits one-shot CI jobs and costs the Desktop window. In this bundle model requests leave from the host process, so no API key enters the sandbox.
 
 ## How it works
 
 ```
-┌─────────────── DSH (host) ───────────────┐
-│ dsh-sbx bundle                           │
-│  ├─ sbx-configgen   sbx ls → ssh_config  │
-│  │                  + host key recording │
-│  ├─ exec-host       (shipped)            │
-│  ├─ exec-host-ssh-config (shipped)       │
-│  ├─ tool-exec-host  (shipped)            │
-│  └─ client-ui-exec-host (shipped)        │
-└──────▲───────────────────────┬───────────┘
-       │ ssh <name>.sbx        │ ssh_config
-       │ (ProxyCommand: sbx)   │
-┌──────┴───────────────────────▼───────────┐
-│ Docker Sandbox (microVM)                 │
-│  no sshd; the sbx daemon terminates SSH  │
-└──────────────────────────────────────────┘
+┌─────────────── DSH (host) ─────────────────────┐
+│ dsh-sbx bundle                                  │
+│  ├─ sbx-configgen   sbx ls → ssh_config         │
+│  │                  + host key + frame shim     │
+│  ├─ exec-host           (shipped)               │
+│  ├─ exec-host-ssh-config (shipped)              │
+│  ├─ tool-exec-host      (shipped)               │
+│  └─ client-ui-exec-host (shipped)               │
+└──────▲───────────────────────────┬──────────────┘
+       │ ssh <name>.sbx            │ ssh_config
+       │ (ProxyCommand: sbx)       │
+┌──────┴───────────────────────────▼──────────────┐
+│ Docker Sandbox (microVM)                        │
+│  node daemon (launched through the frame shim)  │
+│  no sshd; the sbx daemon terminates SSH         │
+│  bash and file-tool definitions run here        │
+└─────────────────────────────────────────────────┘
 ```
 
 1. `sbx-configgen` reads `sbx ls --format json` every 5 seconds and writes one concrete `Host <name>.sbx` per usable sandbox to `$DSH_HOME/state/sbx/ssh_config`. Sandboxes whose workspace or host mount is gone are skipped; `sbx ls` reports them as `workspace_missing` or `mount_missing`.
-2. The same plugin records each sandbox's SSH host key in `$DSH_HOME/state/exec-host-ssh/known_hosts`. Same method as `sbx setup ssh`: one unauthenticated ssh probe, and ssh records the key itself. `~/.ssh` is neither read for trust nor modified.
-3. The shipped `exec-host-ssh-config` registers each alias as an execution host, `tool-exec-host` routes the calls, and `client-ui-exec-host` draws the Host row.
+2. The same plugin records each sandbox's SSH host key in `$DSH_HOME/state/exec-host-ssh/known_hosts` (one unauthenticated ssh probe; `~/.ssh` is neither read for trust nor modified).
+3. The same plugin installs the frame shim into each running sandbox (`nodeShim`, on by default): `/home/agent/.local/bin/dsh-sbx-node` and `dsh-sbx-filter.mjs`. The bundle's `exec-host-ssh-config` row sets `ssh.node` to that shim, so the transport launches the daemon through it. The shim rewrites only the version byte of host-to-daemon frames; every other invocation is plain Node.
+4. The shipped `exec-host-ssh-config` registers each alias as an execution host, `tool-exec-host` routes the calls, and `client-ui-exec-host` draws the Host row.
 
-Tools that run in the sandbox: `bash`, `read`, `write`, `edit`, `apply_patch`, `glob`, `grep`, plus the file metadata calls behind them. Everything else stays local and fails on a remote Host by design.
+## Requirements
+
+- `sbx login` done, and `sbx ls` lists your sandboxes.
+- A sandbox with **Node on its `PATH`**. The execution daemon runs under Node, and the frame shim resolves `command -v node` when it is installed. A fresh `shell` sandbox has no Node; a kit (sbx's native environment definition) is the repeatable way to preinstall it, or install Node into the sandbox by hand. Node 24 was tested (24.22.3 and 24.24.0).
+- The workspace mounted at the same absolute path as the Session's cwd, so the file tools and your local project see the same files. `sbx create --name <name> shell /absolute/path` does this.
+- DSH 0.3.0-rc.1 or a newer 0.3.x. Execution hosts are an experimental capability.
+- Egress is sbx's own policy. The transport's bootstrap still fetches its `ripgrep` helper from `registry.npmjs.org` on first connect. If that, or the agent's commands, need the network, allow the hostnames on the sandbox:
+
+  ```sh
+  sbx policy allow network --sandbox <name> registry.npmjs.org:443 pypi.org:443 deb.debian.org:443
+  ```
+
+  The plugin itself downloads nothing into the sandbox. If you turn the shim off, the transport falls back to its managed Node install, which also needs `nodejs.org:443`.
 
 ## Install
 
@@ -111,27 +138,27 @@ Tools that run in the sandbox: `bash`, `read`, `write`, `edit`, `apply_patch`, `
 # straight from this repository, no npm release needed
 dsh plugin --profile desktop add github:jasonz-ncc42/dsh-sbx
 
-# pin a release
-dsh plugin --profile desktop add github:jasonz-ncc42/dsh-sbx#v0.2.0
+# a pinned revision
+dsh plugin --profile desktop add github:jasonz-ncc42/dsh-sbx#<tag>
 
 # a local checkout, or a tarball you packed yourself
 dsh plugin --profile desktop add ./dsh-sbx
-dsh plugin --profile desktop add ./dsh-sbx-0.2.0.tgz
+dsh plugin --profile desktop add ./dsh-sbx-<version>.tgz
 ```
 
-`dsh plugin add` goes through pnpm. The package declares `dsh.bundle`, so it adds itself to the profile's bundle list. Restart DSH, then pick a Host in New Session.
+The package declares `dsh.bundle`, so it adds itself to the profile's bundle list. On DSH Desktop the same package can be installed from the Plugins page. If the Host row does not appear after installation, reload or restart DSH.
 
 A git install does not update itself. Rerun `dsh plugin add` to upgrade. An npm release is planned; after that, `add dsh-sbx` will work too.
 
-Do not enable the official `@deepseek-ai/dsh-client-ui-exec-host` bundle alongside this one. This bundle already inserts those four rows, and the same row ids twice is not a supported composition.
+Do not enable the official `@deepseek-ai/dsh-client-ui-exec-host` bundle alongside this one. This bundle already inserts those rows, and the same row ids twice is not a supported composition.
 
-### Requirements
+## Quick start
 
-- `sbx login` done, and `sbx ls` lists your sandboxes.
-- DSH 0.3.0-rc.1 or a newer 0.3.x. Execution hosts are an experimental capability.
-- Network inside the sandbox, or Node already installed. The default is a managed install:
-  `sbx policy allow network --sandbox <name> nodejs.org:443 registry.npmjs.org:443`
-  If the sandbox must stay offline, add `ssh: { node: node }` to the `exec-host-ssh-config` row and make sure Node is already there.
+1. Start the sandbox and give the plugin one refresh before the first Host call. `sbx exec <name> -- true` starts it; the plugin then records the host key and installs the shim (about 5 seconds). If you pick a stopped sandbox instead, the first call can fail once; the retry goes through. `trust: all` preinstalls both at DSH start.
+2. In your Session, open the **Host** row and pick `sbx-<name>.sbx`. Set the directory to the mounted workspace path (for example `/Users/you/project`, not `/home/agent`).
+3. Send a message. `uname -a` shows the sandbox (Linux, user `agent`, the workspace path).
+
+The Host is per Session. A new Session starts on the local Host until you pick one again.
 
 ## Configuration
 
@@ -140,17 +167,21 @@ Override the `sbx-configgen` row in your profile's `cordis.patch.yml`. A patch r
 | Key | Default | Meaning |
 |---|---|---|
 | `refreshMs` | `5000` | How often `sbx ls` is re-read |
-| `trust` | `running` | Record keys for running sandboxes only, and never boot one. `all` also boots stopped ones, so the first call always works. `none` leaves trust to fingerprints you pin yourself |
+| `trust` | `running` | For running sandboxes only: record host keys and install the shim, and never boot one. `all` also boots stopped ones, so the first call always works. `none` records no key and installs no shim; trust then comes from fingerprints you pin yourself |
 | `sandboxes.include` | `[]` | Allowlist. Empty means every sandbox whose workspace still exists |
 | `sandboxes.exclude` | `[]` | Denylist |
+| `nodeShim` | `true` | Install the frame shim into running sandboxes |
+| `dshRemote` | `false` | Register sandboxes in the optional dsh-remote plugin |
 
-`trust: running` has one rough edge. Pick a stopped sandbox and the first tool call can fail once. The connection starts the sandbox, the next refresh (about 5 seconds) records the key, and the retry goes through. Set `all` to avoid that one failure, at the cost of DSH booting sandboxes at startup.
+`trust: running` has one rough edge. Pick a stopped sandbox and the first tool call fails while the connection starts the sandbox. The next refresh (about 5 seconds) records the key and installs the shim, and the retry goes through. Set `all` to avoid that failure, at the cost of DSH booting sandboxes at startup.
 
-## Host keys
+The bundle's `exec-host-ssh-config` row sets `ssh.node` to the shim. If you override that row in your own patch, restate `ssh.node` or you lose the Desktop fix. Removing it is the way back to the transport's managed Node install (a CLI Host can use that; a Desktop Host cannot, because of the frame mismatch).
 
-The previous section explains how strict `dsh-exec-host-ssh` is about unrecorded keys. Every remote call fails without one, even when `ssh <name>.sbx` works fine in your terminal.
+## Host keys and the frame shim
 
-The plugin records them on first sight, scoped to this harness home:
+### Host keys
+
+`dsh-exec-host-ssh` is strict about unrecorded keys: every remote call fails without one, even when `ssh <name>.sbx` works fine in your terminal. The plugin records them on first sight, scoped to this harness home:
 
 - `$DSH_HOME/state/exec-host-ssh/known_hosts`: accepted keys, mode 0600
 - `$DSH_HOME/state/sbx/trusted.json`: which sandbox instance (`created_at`) each key belongs to
@@ -167,27 +198,22 @@ ssh -F ~/.dsh/state/sbx/ssh_config -T -o BatchMode=yes \
 ```
 
 If this prints `Host key verification failed`, the key is not recorded yet. Check whether the sandbox is running, then check `trust`.
-## With dsh-remote (optional, off by default)
 
-This is a fallback, not the main path: dsh-remote is a tool layer (`rw_*`), while this bundle's purpose is to let DSH's own tools reach the sandbox.
+### Frame shim
 
-If the [dsh-remote](https://www.npmjs.com/package/dsh-remote) plugin is installed, set `dshRemote: true` on the `sbx-configgen` row and this bundle registers each sandbox as one of its machines. dsh-remote then drives the sandbox over SSH with its own system-ssh backend, so `rw_exec`, `rw_edit`, `rw_list_dir` and the rest work in the sandbox without the execution-host daemon, and therefore without the codec problem described under Limits.
+The Desktop Host runs under Electron's V8, which writes `node:v8` frame format `0xff10`; the daemon runs stock Node, which reads only `0xff0f`. The payloads are otherwise compatible. The shim is a shell wrapper at `/home/agent/.local/bin/dsh-sbx-node` plus a filter script next to it. The transport starts the daemon as `ssh.node … serve --stdio`; the wrapper then runs the real Node with the filter in front of its stdin, rewriting byte 1 of each host-to-daemon frame from `0x10` to `0x0f`. Frames from the daemon are `0xff0f`, which Electron already accepts, and every non-daemon invocation passes straight through.
 
-For that, `ssh` must resolve `<name>.sbx`. Add one line to `~/.ssh/config`:
+The plugin installs both files into running sandboxes (`nodeShim`, default on) and records the sandbox instance in `$DSH_HOME/state/sbx/node-shim.json`, so a re-created sandbox gets the shim again. The wrapper embeds the Node path resolved through `command -v node` at install time.
 
-```
-Include ~/.dsh/state/sbx/ssh_config
-```
+Verified on DSH Desktop 0.3.0-rc.1 with sbx 0.54.0: `execHosts.capabilities()` over the shim returned `platform: linux`, the workspace path as `cwd`, and bwrap enforcement; a definition run through `execHosts.define()` on the daemon returned `Linux dsh-ws … aarch64`, user `agent`, and the workspace path. A Session whose Host is a sandbox ran `bash`, `read`, `write` and `grep` in the sandbox; a path that exists only on the host was not visible to `read` and `grep`.
 
-`sbx setup ssh` does not help here: it writes a `Match originalhost` block, and dsh-remote's config parser treats `Match` as an unknown section. It resolves concrete `Host` blocks, which this bundle already generates.
+This is a workaround for [discussion #15441](https://github.com/deepseek-ai/deepseek-harness/discussions/15441). When upstream fixes the protocol, set `nodeShim: false` and drop `ssh.node`; the transport then provisions its own Node.
 
-Once the alias resolves, the next refresh registers a machine named `Docker Sandbox <name>` (id `sbx-<name>`). Removing the sandbox removes its machine; a machine you delete in dsh-remote is not added again. Turn the integration off with `dshRemote: false` on the `sbx-configgen` row.
+## Sandbox mode (bash only)
 
-Note that dsh-remote stays a tool layer: its `rw_*` tools reach the sandbox, but DSH's own `bash`, `read` and `write` still run on the host unless you also enable sandbox mode below.
+A fallback, not the main path: this puts every `bash` call of the whole profile into one sandbox and leaves the file tools on the host. The main path above is per Session and covers both. Use this only if you want no Host selection and only bash inside.
 
-## Sandbox mode: run every bash command in one sandbox
-
-This is a fallback for when you do not want a per-session Host. The bash half of DSH routes through `ctx.sandbox.confine(argv, policy)`, which never crosses a process boundary. This bundle ships a provider for that seam: it returns `sbx exec <name> -- <argv>`. With the frame shim described under Limits, the Host path works in DSH Desktop too and routes every host-capable tool into the sandbox — prefer it, and use this only when you want bash alone in the sandbox.
+The bash half of DSH routes through `ctx.sandbox.confine(argv, policy)`, which never crosses a process boundary. This bundle ships a provider for that seam: it returns `sbx exec <name> -- <argv>`.
 
 Enable it in your profile patch, then **restart** DSH:
 
@@ -209,23 +235,40 @@ What changes:
 - It applies to the whole profile: no per-session Host selection.
 - Swap it back to local by removing both entries and restarting.
 
-Hot-reloading the swap is not reliable: when the old provider is disabled while the app runs, the bash tool can be missing until the profile is restored. A restart adopts it cleanly.
+Verified in DSH Desktop 0.3.0-rc.1 with a workspace-mounted sandbox (`dsh-ws`, Node preinstalled): after the swap the `bash` tool reported `Linux dsh-ws … aarch64`, user `agent`, and the workspace path; a host-only directory (`/Users/albertzhuyq/MacWorkSpace`) was not visible inside the sandbox, while a file written from the sandbox appeared on the host.
 
-Verified in DSH Desktop 0.3.0-rc.1 with a workspace-mounted sandbox (`dsh-ws`, Node preinstalled): after the swap the `bash` tool reported `Linux dsh-ws … aarch64`, user `agent`, and the workspace path; a host-only directory (`/Users/albertzhuyq/MacWorkSpace`) was not visible inside the sandbox, while a file written from the sandbox appeared on the host. A clean host (`ctx.shell.execute()`) returned the same result.
-
-Only bash goes through the sandbox. `read`, `write`, `edit`, `glob`, `grep`, terminals and other subprocess tools stay on the host, so with `danger-full-access` those tools can still change host files outside the mounted workspace. Keep the session at `workspace-write` for those tools until file tools also route into the sandbox.
+Only bash goes through the sandbox in this mode. `read`, `write`, `edit`, `glob`, `grep`, terminals and other subprocess tools stay on the host, so with `danger-full-access` those tools can still change host files outside the mounted workspace. Keep the session at `workspace-write` for those tools until file tools also route into the sandbox.
 
 The swap can be applied by editing the profile patch while DSH runs: the provider waits for the old sandbox provider to release the seam, and the bash tool recovers without a restart. A restart also works.
+
+## With dsh-remote (optional, off by default)
+
+This is a fallback, not the main path: dsh-remote is a tool layer (`rw_*`), while this bundle's purpose is to let DSH's own tools reach the sandbox.
+
+If the [dsh-remote](https://www.npmjs.com/package/dsh-remote) plugin is installed, set `dshRemote: true` on the `sbx-configgen` row and this bundle registers each sandbox as one of its machines. dsh-remote then drives the sandbox over SSH with its own system-ssh backend, so `rw_exec`, `rw_edit`, `rw_list_dir` and the rest work in the sandbox without the execution-host daemon or the frame shim.
+
+For that, `ssh` must resolve `<name>.sbx`. Add one line to `~/.ssh/config`:
+
+```
+Include ~/.dsh/state/sbx/ssh_config
+```
+
+`sbx setup ssh` does not help here: it writes a `Match originalhost` block, and dsh-remote's config parser treats `Match` as an unknown section. It resolves concrete `Host` blocks, which this bundle already generates.
+
+Once the alias resolves, the next refresh registers a machine named `Docker Sandbox <name>` (id `sbx-<name>`). Removing the sandbox removes its machine; a machine you delete in dsh-remote is not added again. Turn the integration off with `dshRemote: false` on the `sbx-configgen` row.
+
+Note that dsh-remote stays a tool layer: its `rw_*` tools reach the sandbox, but DSH's own `bash`, `read` and `write` still run on the host unless you also select a sandbox Host (above) or enable sandbox mode.
 
 ## Limits
 
 - Only tools with an execution-host route run remotely. Other tools fail on a remote Host by design.
 - SSH does not forward environment variables. A token has to live in the sandbox filesystem or in an sbx secret.
 - Remote commands run under the Session's sandbox policy and are confined by the daemon's `bwrap`. A target without `bwrap` refuses confined commands with `SANDBOX_UNAVAILABLE`.
-- Execution hosts are experimental upstream, so `engines.dsh` is pinned to `>=0.3.0-rc.1 <0.4.0-0`.
+- The execution daemon, the transport and the Host option are experimental upstream, so `engines.dsh` is pinned to `>=0.3.0-rc.1 <0.4.0-0`.
 - sbx is not officially supported by DSH, and DSH is not officially supported by Docker Sandboxes. This is an integration, not a support contract.
-- **Desktop frame compatibility.** The Desktop Host runs under Electron's V8, which writes `node:v8` frame format `0xff10`; the execution daemon runs stock Node, which reads only `0xff0f`. The payloads are otherwise compatible, so this bundle installs a small `ssh.node` shim into each running sandbox (`nodeShim`, default on) that rewrites the version byte of host-to-daemon frames. The sandbox must have Node on its `PATH` — a fresh `shell` sandbox does not, so use a kit that preinstalls it. Verified on DSH Desktop 0.3.0-rc.1: `execHosts.capabilities()` over the shim returned `platform: linux`, the workspace path as `cwd`, and bwrap enforcement; a definition run through `execHosts.define()` on the daemon returned `Linux dsh-ws … aarch64`, user `agent`, and the workspace path, which is the same path the bash and file tools use. This is a workaround for [discussion #15441](https://github.com/deepseek-ai/deepseek-harness/discussions/15441); set `nodeShim: false` and drop `ssh.node` once upstream fixes the protocol.
+- Desktop needs the frame shim (above), and the shim needs Node in the sandbox. Both are workarounds for [discussion #15441](https://github.com/deepseek-ai/deepseek-harness/discussions/15441).
 - Windows is untested.
+- Model requests and tools without an execution-host route still run on the host. The sandbox is a boundary for the agent's commands and file operations, not for everything DSH does.
 
 ## Development
 

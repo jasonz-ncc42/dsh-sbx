@@ -18,6 +18,10 @@
         # is the default shipped here; `all` also boots stopped ones, so the very
         # first call works without a retry.
         trust: running
+        # Install the v8 frame shim into each running sandbox. The transport starts
+        # the daemon through `ssh.node` (below), which needs this shim on DSH
+        # Desktop; see the README's frame-shim section. The sandbox needs Node.
+        nodeShim: true
         # Name allowlist/denylist. An empty include list selects every sandbox
         # whose workspace and host mount still exist.
         sandboxes:
