@@ -1,7 +1,8 @@
 <div align="center">
   <img src="./icon.svg" width="64" alt="dsh-sbx icon" />
   <h1>dsh-sbx</h1>
-  <p><b>Docker Sandboxes as DeepSeek Harness execution hosts — commands and file reads run inside a microVM, while the window keeps showing your local project.</b></p>
+  <p><b>Use Docker Sandboxes as execution hosts in DeepSeek Harness.</b><br/>
+  Commands and file reads run in the sandbox. The window still shows your local project.</p>
 
   <p>
     <a href="https://github.com/jasonz-ncc42/dsh-sbx/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/jasonz-ncc42/dsh-sbx/actions/workflows/ci.yml/badge.svg" /></a>
@@ -16,11 +17,12 @@
   </p>
 
   <p>
-    <a href="#why-this-plugin-exists">Why</a> ·
-    <a href="#how-it-works">How it works</a> ·
+    <a href="#what-it-does">What it does</a> ·
+    <a href="#why-the-stock-stack-cant-see-sbx">Why sbx is invisible</a> ·
+    <a href="#how-it-compares">How it compares</a> ·
     <a href="#install">Install</a> ·
     <a href="#configuration">Configuration</a> ·
-    <a href="#host-trust">Host trust</a> ·
+    <a href="#host-keys">Host keys</a> ·
     <a href="#limits">Limits</a>
   </p>
 </div>
@@ -31,45 +33,51 @@ dsh plugin --profile desktop add github:jasonz-ncc42/dsh-sbx
 
 ```
 New Session → Host: sbx-dsh-probe.sbx → /home/agent/workspace
-  bash  → inside the sandbox (microVM, its own kernel)
+  bash  → in the sandbox (microVM, its own kernel)
   read  → the sandbox filesystem
-  diff  → still your local machine
+  diff  → your local changes
 ```
 
----
+## What it does
 
-## Why this plugin exists
+An agent wants to run `npm test`, `make`, or some scaffold script. You have not read that code yet, and by default it runs on your machine: your kernel, your Docker daemon, your home directory.
 
-### The problem
+DSH can confine `bash` on the host with bwrap or landlock, but that is a process sandbox. It shares the host kernel and the host filesystem. A command can touch fewer things. It still does not get a machine of its own.
 
-An agent asks to run `npm test`, `make`, or a scaffold script. That is code you have not read yet, and by default it runs **on your machine** — your kernel, your Docker daemon, your `~/.ssh`, your home directory.
+Docker Sandboxes is a microVM. Own kernel, own Docker Engine, all egress denied by default and allowed per hostname. The workspace is mounted at the same absolute path as on the host, so `read` and `write` see the same files.
 
-DeepSeek Harness can confine `bash` on the host, but that confinement is a **process sandbox**: bwrap/landlock share the host kernel and the host filesystem. It narrows what a command may touch; it does not give the command a machine of its own.
+The two fit together. They just don't know each other.
 
-### The fix that already exists
+## Why the stock stack can't see sbx
 
-[Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) gives every agent a **microVM** with its own kernel, its own Docker Engine, a default-deny network policy enforced by a host-side proxy, and workspaces mounted at the same absolute path as on the host. Exactly what untrusted build, test and agent code wants.
+DSH 0.3.0-rc.1 already ships the execution-host stack: registry, SSH transport, tool routing, and the **Host** option in New Session. Enable it on a machine full of sandboxes and the Host list stays empty. Two reasons, both in the source.
 
-### What was missing
+The discovery reads a config file and only accepts concrete `Host` aliases. A wildcard is skipped. `sbx setup ssh` writes exactly one wildcard:
 
-DSH `0.3.0-rc.1` already ships the whole execution-host stack — registry, SSH transport, tool routing, and the **Host** picker in New Session. What it cannot do is see Docker Sandboxes:
+```
+Host *.sbx
+```
 
-- Its SSH discovery reads a config file and accepts only **concrete `Host` aliases**. `sbx setup ssh` writes one wildcard block, `Host *.sbx`.
-- So enabling the official execution-host bundle on a machine full of sandboxes lists **zero** hosts.
-- And even with concrete aliases written by hand, the first remote call fails: the transport refuses an unknown host key unless the opening run supplies a confirmation callback — **no shipped tool call does** — so you get `EXEC_HOST_SSH_HOST_KEY_UNTRUSTED` with fingerprints to pin by hand, which breaks again the moment a sandbox is re-created.
+The second reason is worse. `dsh-exec-host-ssh` checks host keys strictly. An unrecorded key is accepted only if you pinned its fingerprint in `ssh.hostKeys`, or if the run that opens the connection passes a `confirm` callback. Nothing in `tool-bash`, `tool-fs`, `fs-exec-host` or `tool-exec-host` passes one. So the first remote call always ends with:
 
-No official or community DSH plugin bridges this gap (checked against the shipped catalog and the community markets). This plugin is that bridge and nothing else: it writes one concrete `Host` block per sandbox, records the host keys the transport insists on, and reuses the official stack for everything else.
+```
+EXEC_HOST_SSH_HOST_KEY_UNTRUSTED
+```
 
-### How it compares
+The error prints fingerprints for you to pin by hand. That works until the sandbox is re-created, which brings a new key.
 
-| | runs `bash` in | `read` / `write` / `edit` in | kernel | egress policy | DSH window |
+This plugin fills those two holes. Sandbox discovery goes through `sbx ls`; the connection and the tool routing are the shipped components. This bundle writes the config file and records the keys.
+
+## How it compares
+
+| | `bash` runs in | file tools run in | kernel | egress | DSH window |
 |---|---|---|---|---|---|
-| Plain DSH | host | host | yours | — | full |
-| DSH built-in sandbox (bwrap/landlock) | confined process on host | host | yours | — | full |
-| **dsh-sbx (this plugin)** | microVM | microVM | sandbox's own | `sbx` proxy allowlist | full, local files still shown |
-| DSH *inside* a sandbox (kit) | microVM | microVM | sandbox's own | `sbx` proxy allowlist | headless, no window |
+| Plain DSH | host | host | yours | open | full |
+| DSH built-in sandbox | confined process on the host | host | yours | open | full |
+| **dsh-sbx** | microVM | sandbox | the sandbox's | `sbx` allowlist | full, local files still shown |
+| DSH inside a sandbox (kit) | microVM | sandbox | the sandbox's | `sbx` allowlist | command line only |
 
-Because the model request still leaves from the host DSH process, **no API key ever enters the sandbox** — the VM only ever sees tool calls.
+The last row is a different approach: put the whole DSH, model requests included, inside the sandbox. It suits one-shot CI jobs, at the cost of the window. Today model requests still leave from the host process, so no API key enters the sandbox.
 
 ## How it works
 
@@ -78,78 +86,78 @@ Because the model request still leaves from the host DSH process, **no API key e
 │ dsh-sbx bundle                           │
 │  ├─ sbx-configgen   sbx ls → ssh_config  │
 │  │                  + host key recording │
-│  ├─ exec-host       (official)           │
-│  ├─ exec-host-ssh-config (official)      │
-│  ├─ tool-exec-host  (official)           │
-│  └─ client-ui-exec-host (official)       │
+│  ├─ exec-host       (shipped)            │
+│  ├─ exec-host-ssh-config (shipped)       │
+│  ├─ tool-exec-host  (shipped)            │
+│  └─ client-ui-exec-host (shipped)        │
 └──────▲───────────────────────┬───────────┘
        │ ssh <name>.sbx        │ ssh_config
        │ (ProxyCommand: sbx)   │
 ┌──────┴───────────────────────▼───────────┐
 │ Docker Sandbox (microVM)                 │
-│  no sshd — the sbx daemon terminates SSH │
+│  no sshd; the sbx daemon terminates SSH  │
 └──────────────────────────────────────────┘
 ```
 
-1. **`sbx-configgen`** re-reads `sbx ls --format json` every few seconds and writes `$DSH_HOME/state/sbx/ssh_config`: one concrete `Host <name>.sbx` per usable sandbox. Sandboxes whose workspace or host mount no longer exists are skipped (`sbx ls` reports `workspace_missing` / `mount_missing`).
-2. It also **records each sandbox's SSH host key** in `$DSH_HOME/state/exec-host-ssh/known_hosts` — the file the transport reads first — using the same unauthenticated `ssh` probe `sbx setup ssh` performs. Nothing in `~/.ssh` is read for trust or modified.
-3. The official `exec-host-ssh-config` provider turns every concrete alias into an execution host; `tool-exec-host` routes the host-capable tools; `client-ui-exec-host` renders the **Host** row.
+1. `sbx-configgen` reads `sbx ls --format json` every 5 seconds and writes one concrete `Host <name>.sbx` per usable sandbox to `$DSH_HOME/state/sbx/ssh_config`. Sandboxes whose workspace or host mount is gone are skipped; `sbx ls` reports them as `workspace_missing` or `mount_missing`.
+2. The same plugin records each sandbox's SSH host key in `$DSH_HOME/state/exec-host-ssh/known_hosts`. Same method as `sbx setup ssh`: one unauthenticated ssh probe, and ssh records the key itself. `~/.ssh` is neither read for trust nor modified.
+3. The shipped `exec-host-ssh-config` registers each alias as an execution host, `tool-exec-host` routes the calls, and `client-ui-exec-host` draws the Host row.
 
-Tools that run on the selected Host: `bash`, `read`, `write`, `edit`, `apply_patch`, `glob`, `grep`, plus the file-metadata calls behind them. Everything else stays local and fails on a remote Host by design.
+Tools that run in the sandbox: `bash`, `read`, `write`, `edit`, `apply_patch`, `glob`, `grep`, plus the file metadata calls behind them. Everything else stays local and fails on a remote Host by design.
 
 ## Install
 
 ```sh
-# from this repository (no npm release needed)
+# straight from this repository, no npm release needed
 dsh plugin --profile desktop add github:jasonz-ncc42/dsh-sbx
 
 # pin a release
 dsh plugin --profile desktop add github:jasonz-ncc42/dsh-sbx#v0.2.0
 
-# from a local checkout or a packed tarball
+# a local checkout, or a tarball you packed yourself
 dsh plugin --profile desktop add ./dsh-sbx
 dsh plugin --profile desktop add ./dsh-sbx-0.2.0.tgz
 ```
 
-`dsh plugin add` forwards to pnpm and, because the package declares `dsh.bundle`, appends it to the profile's bundle list. Restart DSH, then pick a Host in New Session.
+`dsh plugin add` goes through pnpm. The package declares `dsh.bundle`, so it adds itself to the profile's bundle list. Restart DSH, then pick a Host in New Session.
 
-> An npm release is planned; then `dsh plugin --profile desktop add dsh-sbx` will work too. Git installs get no automatic update — rerun `dsh plugin add` to move.
+A git install does not update itself. Rerun `dsh plugin add` to upgrade. An npm release is planned; after that, `add dsh-sbx` will work too.
 
-**Do not also enable the official `@deepseek-ai/dsh-client-ui-exec-host` bundle**: this bundle already inserts those four rows, and the same row ids twice is not a supported composition.
+Do not enable the official `@deepseek-ai/dsh-client-ui-exec-host` bundle alongside this one. This bundle already inserts those four rows, and the same row ids twice is not a supported composition.
 
 ### Requirements
 
-- Docker Sandboxes signed in: `sbx login`, and `sbx ls` lists your sandboxes.
-- DSH `0.3.0-rc.1` or newer in the `0.3.x` line (execution hosts are an experimental capability).
-- Network for the transport's first-use setup, or Node already in the sandbox:
-  - default: `sbx policy allow network --sandbox <name> nodejs.org:443 registry.npmjs.org:443`
-  - or set `ssh: { node: node }` on the `exec-host-ssh-config` row and preinstall Node.
+- `sbx login` done, and `sbx ls` lists your sandboxes.
+- DSH 0.3.0-rc.1 or a newer 0.3.x. Execution hosts are an experimental capability.
+- Network inside the sandbox, or Node already installed. The default is a managed install:
+  `sbx policy allow network --sandbox <name> nodejs.org:443 registry.npmjs.org:443`
+  If the sandbox must stay offline, add `ssh: { node: node }` to the `exec-host-ssh-config` row and make sure Node is already there.
 
 ## Configuration
 
-Patch the `sbx-configgen` row in your profile's `cordis.patch.yml` — a patch replaces a row's whole `config`, so restate every key you need:
+Override the `sbx-configgen` row in your profile's `cordis.patch.yml`. A patch replaces the whole `config` object, so restate every key you need:
 
 | Key | Default | Meaning |
 |---|---|---|
 | `refreshMs` | `5000` | How often `sbx ls` is re-read |
-| `trust` | `running` | `running` records keys for running sandboxes only and never boots one; `all` also boots stopped sandboxes, so the first call always works; `none` leaves trust to pinned fingerprints |
-| `sandboxes.include` | `[]` | Sandbox name allowlist; empty means every sandbox with an existing workspace |
-| `sandboxes.exclude` | `[]` | Sandbox name denylist |
+| `trust` | `running` | Record keys for running sandboxes only, and never boot one. `all` also boots stopped ones, so the first call always works. `none` leaves trust to fingerprints you pin yourself |
+| `sandboxes.include` | `[]` | Allowlist. Empty means every sandbox whose workspace still exists |
+| `sandboxes.exclude` | `[]` | Denylist |
 
-With `trust: running`, selecting a **stopped** sandbox can fail its first tool call: the connection starts the sandbox, the next refresh (about five seconds) records the key, and the retried call succeeds. Set `trust: all` if you would rather have DSH boot sandboxes at startup.
+`trust: running` has one rough edge. Pick a stopped sandbox and the first tool call can fail once. The connection starts the sandbox, the next refresh (about 5 seconds) records the key, and the retry goes through. Set `all` to avoid that one failure, at the cost of DSH booting sandboxes at startup.
 
-## Host trust
+## Host keys
 
-`@deepseek-ai/dsh-exec-host-ssh` checks host keys strictly. An unknown key is accepted only through a pinned `ssh.hostKeys` fingerprint or a confirmation callback from the opening run — and no shipped tool call supplies that callback. Without a recorded key **every** remote call fails, even when `ssh <name>.sbx` works in your shell.
+The previous section explains how strict `dsh-exec-host-ssh` is about unrecorded keys. Every remote call fails without one, even when `ssh <name>.sbx` works fine in your terminal.
 
-So this bundle records the key itself, on first sight, in the harness state file. That is trust on first use, scoped to your harness home:
+The plugin records them on first sight, scoped to this harness home:
 
-- `$DSH_HOME/state/exec-host-ssh/known_hosts` — accepted keys, mode `0600`
-- `$DSH_HOME/state/sbx/trusted.json` — which sandbox instance (`created_at`) each key belongs to
+- `$DSH_HOME/state/exec-host-ssh/known_hosts`: accepted keys, mode 0600
+- `$DSH_HOME/state/sbx/trusted.json`: which sandbox instance (`created_at`) each key belongs to
 
-A sandbox re-created under the same name gets a new key; the plugin notices the new `created_at` and replaces the recorded key instead of failing the strict check forever.
+A re-created sandbox under the same name gets a new key. The plugin sees the new `created_at` and replaces the old entry, because otherwise the strict check would lock that name out for good.
 
-Debug a connection by hand, exactly as the transport does:
+To debug a connection by hand, use the transport's own options:
 
 ```sh
 ssh -F ~/.dsh/state/sbx/ssh_config -T -o BatchMode=yes \
@@ -158,15 +166,15 @@ ssh -F ~/.dsh/state/sbx/ssh_config -T -o BatchMode=yes \
     -- <name>.sbx 'uname -a; id -un; pwd'
 ```
 
-A `Host key verification failed` here means the key is not recorded yet (check `trust`, and whether the sandbox is running).
+If this prints `Host key verification failed`, the key is not recorded yet. Check whether the sandbox is running, then check `trust`.
 
 ## Limits
 
-- Only tools with an execution-host route run remotely; other tools fail on a remote Host by design.
-- SSH carries no environment variables; a token must come from the sandbox filesystem or a stored secret.
-- Remote commands run under the Session's sandbox policy and are confined by the daemon's `bwrap` runner; a target without `bwrap` refuses confined commands (`SANDBOX_UNAVAILABLE`).
-- Execution hosts are experimental upstream; a DSH upgrade may change them. `engines.dsh` is pinned accordingly (`>=0.3.0-rc.1 <0.4.0-0`).
-- `sbx` is not officially supported by DSH, nor DSH by Docker Sandboxes; this is an integration, not a support contract.
+- Only tools with an execution-host route run remotely. Other tools fail on a remote Host by design.
+- SSH does not forward environment variables. A token has to live in the sandbox filesystem or in an sbx secret.
+- Remote commands run under the Session's sandbox policy and are confined by the daemon's `bwrap`. A target without `bwrap` refuses confined commands with `SANDBOX_UNAVAILABLE`.
+- Execution hosts are experimental upstream, so `engines.dsh` is pinned to `>=0.3.0-rc.1 <0.4.0-0`.
+- sbx is not officially supported by DSH, and DSH is not officially supported by Docker Sandboxes. This is an integration, not a support contract.
 - Windows is untested.
 
 ## Development
@@ -177,17 +185,15 @@ node tools/assert-package-files.mjs   # asserts the published tarball contents
 npm test                              # both
 ```
 
-The plugin imports no DSH package: it shells out to `sbx` and `ssh` and writes files under the Harness home.
+The plugin imports no DSH package. It shells out to `sbx` and `ssh`, and writes files under the harness home.
 
-### Releasing
-
-Bump `version` in `package.json`, commit, then tag and push:
+Releasing: bump `version` in `package.json`, commit, tag, push.
 
 ```sh
 git tag vX.Y.Z && git push origin main --tags
 ```
 
-`npm test` (and the prepack hook) asserts the tarball contents. Publish to npm with `npm publish` once that route is wanted.
+The prepack hook in `npm test` asserts the tarball contents. Run `npm publish` when that route is wanted.
 
 ## License
 
