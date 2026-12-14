@@ -72,8 +72,16 @@ export function apply(ctx, config) {
    * @returns whether this provider now owns the seam.
    */
   function takeSeam() {
-    if (ctx.get('sandbox') !== undefined) return false
-    ctx.provide('sandbox', provider)
+    // ctx.get('sandbox') reports only an *active* provider, while ctx.provide
+    // rejects any registered one. During a profile recomposition the provider
+    // being disabled is still registered for a moment, so a plain check thinks
+    // the seam is free and the provide throws, which kills this fibre. Try the
+    // provide and treat a rejection as "not yet".
+    try {
+      ctx.provide('sandbox', provider)
+    } catch {
+      return false
+    }
     ctx.logger?.info?.('sandbox-sbx: confined commands now run in Docker Sandbox %s', sandbox)
     return true
   }
